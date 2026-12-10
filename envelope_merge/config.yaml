@@ -2,7 +2,7 @@ name: Envelope Merge
 version: "0.1.5"
 slug: envelope_merge
 description: Merge addresses and La Poste stamps into envelope templates and download a print-ready PDF
-url: https://github.com/YOUR-USER/ha-envelope-merge
+url: https://github.com/beikeland/HAPixiePrint
 arch:
   - amd64
   - aarch64
