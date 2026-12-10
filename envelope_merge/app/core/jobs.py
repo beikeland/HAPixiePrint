@@ -1,0 +1,136 @@
+"""Durable jobs (SQLite). A job is a snapshot of approved recipient lines plus the settings needed to render and print
+them. Stamp reservation, printing and approval build on this; for now jobs can be created, edited while in draft,
+inspected and cancelled."""
+import json
+import sqlite3
+import time
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs(
+  id INTEGER PRIMARY KEY, type TEXT NOT NULL, status TEXT NOT NULL, title TEXT, notes TEXT, profile_id TEXT,
+  weight_g INTEGER DEFAULT 20, mark_on_approve INTEGER DEFAULT 1, created REAL, updated REAL);
+CREATE TABLE IF NOT EXISTS job_recipients(
+  job_id INTEGER, seq INTEGER, person_id INTEGER, name_lines TEXT, address_lines TEXT, country TEXT,
+  stamp_sd TEXT, weight_g INTEGER, status TEXT, notes TEXT, extra TEXT,
+  PRIMARY KEY(job_id, seq));
+"""
+
+TYPES = ("envelope",)
+STATUSES = ("draft", "ready", "printing", "awaiting_approval", "completed", "cancelled", "failed")
+TRANSITIONS = {
+    "draft": {"ready", "cancelled"},
+    "ready": {"printing", "cancelled", "failed"},
+    "printing": {"awaiting_approval", "cancelled", "failed"},
+    "awaiting_approval": {"completed", "cancelled", "failed"},
+    "completed": set(), "cancelled": set(), "failed": set(),
+}
+RECIPIENT_STATUSES = ("pending", "rendered", "printed", "approved", "skipped")
+EDITABLE_RECIPIENT = ("name_lines", "address_lines", "country", "weight_g", "notes", "status")
+EXTRA_KEYS = ("source", "base", "review", "n")     # row fields people.remember() and the review table still need
+
+
+class JobError(ValueError):
+    pass
+
+
+class Jobs:
+    def __init__(self, path):
+        self.path = str(path)
+        with self._c() as c:
+            c.executescript(SCHEMA)
+
+    def _c(self):
+        c = sqlite3.connect(self.path, timeout=10)
+        c.row_factory = sqlite3.Row
+        return c
+
+    # -- helpers ---------------------------------------------------------------------------
+    @staticmethod
+    def _recipient(r):
+        d = dict(r)
+        for k in ("name_lines", "address_lines", "extra"):
+            d[k] = json.loads(d[k]) if d[k] else ([] if k != "extra" else {})
+        d["lines"] = d["name_lines"] + d["address_lines"]
+        return d
+
+    @staticmethod
+    def _row_to_recipient(seq, row, default_weight):
+        lines = [l for l in (row.get("lines") or []) if l]
+        if not lines:
+            raise JobError(f"Row {seq + 1} has no address lines")
+        return (seq, row.get("person_id"), json.dumps(lines[:1], ensure_ascii=False),
+                json.dumps(lines[1:], ensure_ascii=False), (row.get("country") or "").upper(), None,
+                row.get("weight") or default_weight, "pending", row.get("notes") or "",
+                json.dumps({k: row[k] for k in EXTRA_KEYS if k in row}, ensure_ascii=False))
+
+    def _require(self, c, job_id):
+        j = c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not j:
+            raise KeyError(job_id)
+        return j
+
+    # -- create / read ---------------------------------------------------------------------
+    def create(self, rows, type="envelope", title="", notes="", profile_id=None, weight_g=20, mark_on_approve=True):
+        if type not in TYPES:
+            raise JobError(f"Unknown job type '{type}'")
+        if not rows:
+            raise JobError("A job needs at least one recipient")
+        now = time.time()
+        recs = [self._row_to_recipient(i, r, weight_g) for i, r in enumerate(rows)]
+        with self._c() as c:
+            cur = c.execute("INSERT INTO jobs(type,status,title,notes,profile_id,weight_g,mark_on_approve,created,updated) "
+                            "VALUES (?,?,?,?,?,?,?,?,?)",
+                            (type, "draft", title, notes, profile_id, weight_g, int(bool(mark_on_approve)), now, now))
+            jid = cur.lastrowid
+            c.executemany("INSERT INTO job_recipients(job_id,seq,person_id,name_lines,address_lines,country,stamp_sd,"
+                          "weight_g,status,notes,extra) VALUES (?,?,?,?,?,?,?,?,?,?,?)", [(jid, *r) for r in recs])
+        return self.get(jid)
+
+    def list(self):
+        with self._c() as c:
+            return [dict(r) for r in c.execute(
+                "SELECT j.*, (SELECT COUNT(*) FROM job_recipients r WHERE r.job_id=j.id) AS recipients "
+                "FROM jobs j ORDER BY j.updated DESC")]
+
+    def get(self, job_id):
+        with self._c() as c:
+            j = dict(self._require(c, job_id))
+            j["recipients"] = [self._recipient(r) for r in c.execute(
+                "SELECT * FROM job_recipients WHERE job_id=? ORDER BY seq", (job_id,))]
+        j["mark_on_approve"] = bool(j["mark_on_approve"])
+        return j
+
+    # -- edit ------------------------------------------------------------------------------
+    def update_recipient(self, job_id, seq, fields):
+        fields = {k: v for k, v in fields.items() if k in EDITABLE_RECIPIENT}
+        if "status" in fields and fields["status"] not in ("pending", "skipped"):
+            raise JobError("Only 'pending' or 'skipped' can be set by hand")
+        for k in ("name_lines", "address_lines"):
+            if k in fields:
+                fields[k] = json.dumps([str(l) for l in fields[k] if str(l).strip()], ensure_ascii=False)
+        if "country" in fields:
+            fields["country"] = (fields["country"] or "").upper()
+        with self._c() as c:
+            if self._require(c, job_id)["status"] != "draft":
+                raise JobError("Recipients can only be edited while the job is in draft")
+            if not c.execute("SELECT 1 FROM job_recipients WHERE job_id=? AND seq=?", (job_id, seq)).fetchone():
+                raise KeyError((job_id, seq))
+            if fields:
+                c.execute(f"UPDATE job_recipients SET {','.join(k + '=?' for k in fields)} WHERE job_id=? AND seq=?",
+                          (*fields.values(), job_id, seq))
+                c.execute("UPDATE jobs SET updated=? WHERE id=?", (time.time(), job_id))
+        return self.get(job_id)
+
+    # -- state machine ---------------------------------------------------------------------
+    def transition(self, job_id, status):
+        if status not in STATUSES:
+            raise JobError(f"Unknown status '{status}'")
+        with self._c() as c:
+            cur = self._require(c, job_id)["status"]
+            if status not in TRANSITIONS[cur]:
+                raise JobError(f"A {cur} job cannot become {status}")
+            c.execute("UPDATE jobs SET status=?, updated=? WHERE id=?", (status, time.time(), job_id))
+        return self.get(job_id)
+
+    def cancel(self, job_id):
+        return self.transition(job_id, "cancelled")
