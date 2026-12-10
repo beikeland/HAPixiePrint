@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+python-multipart
+pymupdf
+zxing-cpp
+numpy
+pillow
+lxml
+cairosvg
+chevron
+pyyaml
+rapidfuzz

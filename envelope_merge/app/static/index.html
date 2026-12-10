@@ -1,0 +1,530 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Envelope Merge</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1d2330;--mut:#667085;--line:#d9dde4;--acc:#2f6fed;--ok:#1a7f4b;--warn:#b54708;--bad:#c0392b;--hl:#eaf1ff}
+@media (prefers-color-scheme:dark){:root{--bg:#14171d;--card:#1d222b;--fg:#e8ebf0;--mut:#9aa3b2;--line:#323a47;--acc:#6c9cff;--ok:#4cc38a;--warn:#f0a050;--bad:#ff7b6b;--hl:#22304d}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}
+header{display:flex;gap:12px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--line);background:var(--card)}
+h1{font-size:17px;margin:0}h2{font-size:14px;margin:0 0 10px}
+#status{margin-left:auto;font-size:12px;color:var(--mut)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:16px;padding:16px 20px;max-width:1500px;margin:auto}
+@media (max-width:1000px){main{grid-template-columns:1fr}}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}
+.full{grid-column:1/-1}
+.drops{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.drop{border:2px dashed var(--line);border-radius:8px;padding:12px;text-align:center;cursor:pointer;color:var(--mut)}
+.drop.over{border-color:var(--acc);background:var(--hl)}.drop b{display:block;color:var(--fg)}.drop small{display:block;margin-top:4px}
+.drop.ok{border-style:solid;border-color:var(--ok)}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px;color:var(--mut)}
+input,select,textarea,button{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:5px 8px}
+button{cursor:pointer}button.primary{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600;padding:8px 16px}
+button:disabled{opacity:.5;cursor:default}
+.map{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.cards,.boxes{display:flex;flex-wrap:wrap;gap:10px;align-content:flex-start}
+.card{width:150px;border:1px solid var(--line);border-radius:8px;padding:6px;background:var(--bg);cursor:grab;user-select:none}
+.card img{width:100%;display:block;border-radius:4px;background:#fff}.card.sel{outline:2px solid var(--acc)}
+.card small{display:block;color:var(--mut);margin-top:3px}
+.box{width:190px;min-height:96px;border:2px dashed var(--line);border-radius:8px;padding:8px;position:relative}
+.box.over{border-color:var(--acc);background:var(--hl)}.box.full{border-style:solid;border-color:var(--ok)}.box.short{border-style:solid;border-color:var(--bad)}
+.box b{font-size:15px}.box .nm{color:var(--mut);font-size:12px}.box img{width:100%;margin-top:6px;border-radius:4px;background:#fff}
+.box .x{position:absolute;right:6px;top:4px;border:0;background:none;color:var(--mut);padding:0 4px}
+.hint{color:var(--mut);font-size:12px;margin-top:8px}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:6px;border-top:1px solid var(--line);vertical-align:top}
+tr.sel td{background:var(--hl)}td textarea{width:100%;min-width:230px;resize:vertical}td input.cc{width:52px;text-transform:uppercase}
+.rev{color:var(--warn);font-size:12px}.err{color:var(--bad)}.okmsg{color:var(--ok)}
+#prev img{width:100%;border:1px solid var(--line);border-radius:6px;background:#fff}
+aside{position:sticky;top:12px;align-self:start}
+.log td,.log th{font-size:12px}
+.chips{font-size:11px;color:var(--mut)}.held td{background:rgba(192,57,43,.08)}.need{color:var(--bad);font-size:12px}.minis{display:flex;gap:4px;margin-top:6px;flex-wrap:wrap}.minis span{position:relative}.minis img{width:56px;margin:0;border:1px solid var(--line)}.minis button{position:absolute;right:-4px;top:-6px;border:0;background:var(--card);border-radius:50%;padding:0 4px;font-size:11px;color:var(--mut)}#ledger{max-height:300px;overflow:auto;margin-top:10px}
+.pgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}.pgrid label{display:flex;flex-direction:column;font-size:12px;color:var(--mut)}.pgrid select{width:100%}
+#menu{font-size:20px;padding:2px 10px;line-height:1}
+#drawer{position:fixed;left:0;top:0;bottom:0;width:380px;max-width:92vw;background:var(--card);border-right:1px solid var(--line);z-index:30;padding:14px;overflow:auto;transform:translateX(-100%);transition:transform .2s}
+#drawer.open{transform:none;box-shadow:0 0 24px rgba(0,0,0,.25)}#drawer .drops{grid-template-columns:1fr}#drawer .drop{display:block}
+#drawer .dhead{display:flex;gap:8px;align-items:center;margin-bottom:6px}#drawer .dhead select{flex:1}
+#scrim{position:fixed;inset:0;background:rgba(0,0,0,.3);z-index:20;display:none}#scrim.on{display:block}
+body.pinned #drawer{transform:none;box-shadow:none}body.pinned #scrim{display:none}body.pinned header,body.pinned main{margin-left:380px}
+#msg:empty{display:none}
+.batch{flex:1 1 100%;border:1px solid var(--line);border-radius:8px;padding:8px}.bhead{display:flex;gap:8px;align-items:center;margin-bottom:6px}.blabel{flex:1;font-weight:600;border-color:transparent;background:transparent}.blabel:hover,.blabel:focus{border-color:var(--line);background:var(--bg)}.bt{position:absolute;left:2px;bottom:2px;background:var(--card);padding:0 3px;border-radius:3px;font-size:10px}
+.diff{margin-top:6px;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace}.dl{padding:1px 6px;border-radius:3px;margin-top:2px;white-space:pre-wrap}.dl.add{background:rgba(26,127,75,.16)}.dl.del{background:rgba(192,57,43,.16);text-decoration:line-through}.dl.mine{background:rgba(47,111,237,.16)}.dl.cf{color:var(--warn)}.dl button{font-size:11px;padding:0 6px;margin-right:4px}.dl button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.dsec{margin-top:14px;padding-top:10px;border-top:1px solid var(--line)}.dsec h2{display:flex;gap:8px;align-items:baseline}
+.titem{display:flex;gap:8px;align-items:center;padding:6px;border:1px solid var(--line);border-radius:8px;margin-top:6px}.titem.act{outline:2px solid var(--acc)}.titem img{width:96px;border:1px solid var(--line);border-radius:4px;background:#fff;cursor:pointer}.titem .meta{flex:1;font-size:12px;color:var(--mut);min-width:0}.titem .meta b{color:var(--fg);font-size:13px;display:block;overflow:hidden;text-overflow:ellipsis}#msg{padding:0 4px}
+</style>
+</head>
+<body>
+<header><button id="menu" title="Inputs and tasks" aria-label="Menu">&#9776;</button><h1>Envelope Merge</h1><span id="status"></span></header>
+<div id="scrim"></div>
+<nav id="drawer">
+  <div class="dhead"><b>Task</b> <select id="task"><option>Envelopes</option></select><button id="pin" title="Keep this panel open next to the content">Pin</button></div>
+  <div class="hint">More print tasks (labels, cards, ...) will be added here.</div>
+  <div class="dsec"><h2>Profile <span class="hint">template + printer + settings</span></h2>
+    <div class="row" style="margin-top:0"><select id="profile" style="flex:1"></select><button id="psave">Save</button><button id="pdel">Delete</button></div>
+    <div class="row"><input id="pnewname" placeholder="new profile name" style="flex:1"><button id="psaveas">Save as new</button></div>
+    <div class="hint" id="pstate"></div></div>
+  <div class="dsec"><h2>Templates</h2><div id="tlist"></div>
+    <label class="drop" id="dTpl" style="margin-top:8px"><b>Add template SVG</b>drop or click<small id="tTpl"></small><input id="fTpl" type="file" accept=".svg" hidden></label></div>
+  <div class="dsec"><h2>Printers</h2><div id="plist"></div>
+    <div class="row"><input id="prname" placeholder="name" size="9"><input id="praddr" placeholder="epson5de1d1.lan" style="flex:1"><button id="pradd">Add</button></div></div>
+  <div class="dsec"><h2>People <span class="hint" id="pcount"></span></h2>
+    <div class="row" style="margin-top:0"><a href="api/people.csv" download>Export CSV</a></div>
+    <details><summary class="hint">Manage</summary><div id="peoplelist" style="max-height:220px;overflow:auto"></div></details></div>
+  <div class="dsec">
+    <h2>Inputs</h2>
+    <div class="drops">
+      <label class="drop" id="dAddr"><b>Addresses CSV</b>drop or click<small id="tAddr"></small><input id="fAddr" type="file" accept=".csv,.txt" hidden></label>
+      <label class="drop" id="dStamps"><b>Stamps PDF</b>drop or click<small id="tStamps"></small><input id="fStamps" type="file" accept=".pdf" hidden></label>
+      
+    </div>
+    <div class="row">Layout
+      <select id="layout"><option value="builtin">built-in rules</option><option value="opencage">OpenCage templates</option></select>
+      No country line for <input id="omit" size="6" placeholder="e.g. FR">
+      <button id="reclean">Re-clean addresses</button>
+    </div>
+  </div>
+
+</nav>
+<main>
+<div id="msg" class="row err full"></div>
+<div>
+  <section>
+    <h2>1. Addresses <span class="hint">edit any line; first line is the name, last line the country</span></h2>
+        <div class="row" style="margin:0 0 8px">Weight per envelope
+      <select id="jobw"><option>20</option><option>50</option><option>100</option><option>250</option><option>500</option><option>1000</option><option>2000</option></select> g
+      <span class="hint">(a row can override it in the "g" column; the lightest stamp that is heavy enough is used)</span></div>
+    <div id="histbar" class="hint" style="margin:0 0 8px"></div>
+    <table id="tbl"><thead><tr><th>#</th><th>Address lines</th><th>ISO</th><th>g</th><th>Stamp</th><th>Check</th></tr></thead><tbody></tbody></table>
+  </section>
+
+  <section style="margin-top:16px">
+    <h2>2. Stamps &rarr; countries <span class="hint">drag a design onto a country (or click a design, then a country). Pairings are remembered.</span></h2>
+    <div class="map">
+      <div><div class="cards" id="designs"></div><div id="warn" class="hint"></div></div>
+      <div><div class="boxes" id="countries"></div></div>
+    </div>
+    <div class="row"><label><input type="checkbox" id="auto"> Ignore countries and use any available stamp</label>
+      <button id="ledgerbtn">Show stamp ledger</button></div>
+    <div id="ledger" hidden><table id="ltbl"><thead><tr><th>Stamp (SD)</th><th>Batch</th><th>Design</th><th>Max g</th><th>Valid until</th><th>Status</th><th>Used for</th></tr></thead><tbody></tbody></table></div>
+  </section>
+
+
+
+
+
+</div>
+
+<aside>
+  <section id="prev"><h2>Preview <span class="hint">click an address</span></h2><img id="pimg" alt="" hidden><div id="pmsg" class="hint">Nothing selected.</div></section>
+  <section style="margin-top:16px">
+    <h2>3. Generate</h2>
+    <div class="row" style="margin-top:0">Rotate
+      <select id="rotate"><option value="90">90 (flap left)</option><option value="270">270</option><option value="0">0</option><option value="180">180</option></select>
+      Safe margin <input id="safe" type="number" min="0" step="0.5" value="0" style="width:64px"> mm
+    </div>
+    <div class="row"><label><input type="checkbox" id="markused" checked> Mark stamps as used</label></div>
+    <div class="row"><button class="primary" id="go" disabled>Generate PDF</button></div>
+    <div id="out" class="row"></div>
+  </section>
+  <section style="margin-top:16px">
+    <h2>4. Print (IPP)</h2>
+    <div class="row" style="margin-top:0"><select id="psel" style="flex:1"></select><button id="pq">Query</button></div>
+    <div id="pinfo" class="hint"></div>
+    <div class="pgrid">
+      <label>Paper<select id="psize"></select></label>
+      <label>Type<select id="ptype"></select></label>
+      <label>Source<select id="psrc"></select></label>
+      <label>Scaling<select id="pscale"></select></label>
+      <label>Format<select id="pfmt"><option value="auto">auto</option><option value="pdf">PDF</option><option value="pwg">PWG raster</option><option value="jpeg">JPEG</option></select></label>
+      <label>Orientation<select id="port"><option value="3">portrait</option><option value="0">printer decides</option><option value="4">landscape</option><option value="5">reverse landscape</option><option value="6">reverse portrait</option></select></label>
+    </div>
+    <div class="row"><button id="ptest">Print C6 test pattern</button><button id="prow">Print selected envelope</button><button id="pall">Print all</button></div>
+    <div id="pjob" class="row"></div>
+  </section>
+</aside>
+<section class="full" id="logsec" hidden><h2>Result</h2><div id="unused" class="hint"></div><table class="log" id="log"><thead><tr><th>#</th><th>Name</th><th>Country</th><th>Needs</th><th>Stamp (SD)</th><th>Design</th></tr></thead><tbody></tbody></table></section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const h = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) k.startsWith("on") ? e.addEventListener(k.slice(2), v) : k === "class" ? e.className = v : e.setAttribute(k, v);
+  for (const c of kids) e.append(c); return e; };
+const st = { rows: [], names: {}, batches: [], stamps: [], expiring: [], plan: [], selDesign: null, selRow: null };
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch {} throw new Error(m); }
+  return r;
+}
+const say = (t, cls = "err") => { const m = $("#msg"); m.className = "row " + cls; m.textContent = t; };
+const form = o => { const f = new FormData(); for (const [k, v] of Object.entries(o)) f.append(k, v); return f; };
+const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then(r => r.json());
+const jobWeight = () => +$("#jobw").value;
+const tplName = () => st.tpl || "";
+const payload = () => st.rows.map(r => ({ lines: r.lines, country: r.country, weight: +r.weight || jobWeight(), source: r.source, base: r.base }));
+
+function bindDrop(zone, input, handler) {
+  input.addEventListener("change", () => input.files[0] && handler(input.files[0]));
+  zone.addEventListener("dragover", e => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); zone.classList.add("over"); } });
+  zone.addEventListener("dragleave", () => zone.classList.remove("over"));
+  zone.addEventListener("drop", e => { e.preventDefault(); zone.classList.remove("over"); if (e.dataTransfer.files[0]) handler(e.dataTransfer.files[0]); });
+}
+
+async function loadAddresses(file) {
+  try {
+    say("");
+    setRows(await (await api("api/addresses", { method: "POST", body: form({ file, layout: $("#layout").value, omit: $("#omit").value }) })).json());
+    $("#tAddr").textContent = file.name; $("#dAddr").classList.add("ok");
+  } catch (e) { say(e.message); }
+}
+async function reclean() {
+  try { say(""); setRows(await (await api("api/reclean", { method: "POST", body: form({ layout: $("#layout").value, omit: $("#omit").value }) })).json()); }
+  catch (e) { say(e.message); }
+}
+async function loadStamps(file) {
+  try {
+    say("");
+    const r = await (await api("api/stamps", { method: "POST", body: form({ file }) })).json();
+    $("#tStamps").textContent = r.batch ? `${file.name}: new batch with ${r.new} stamps (${r.seen} already known)` : `${file.name}: nothing new (${r.seen} already known)`; $("#dStamps").classList.add("ok");
+    applyLedger(r);
+  } catch (e) { say(e.message); }
+}
+function setRows(d) { st.rows = d.rows; st.names = d.names; st.selRow = null; st.rows.forEach(r => { r.base = [...r.lines]; r.hist = null; }); renderAll(); matchPeople(); }
+
+// ---- people: recognise returning people, merge changed addresses (git style) ------------------------
+const resolveHunks = hs => hs.flatMap(x => x.kind === "mine" || (x.kind === "conflict" && x.choice === "mine") ? x.mine : x.theirs);
+async function matchPeople() {
+  try {
+    const res = await post("api/people/match", { rows: st.rows.map(r => ({ lines: r.base, country: r.country, source: r.source })) });
+    res.forEach((x, i) => { const r = st.rows[i]; r.hist = x; if (x.status === "same" || x.status === "changed") r.lines = x.merged; });
+  } catch (e) { say(e.message); }
+  renderAll(); replan();
+}
+const dateOf = ts => ts ? new Date(ts * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
+function histCell(r) {
+  const x = r.hist; if (!x || x.status === "new") return h("div", { class: "chips" }, x ? "new" : "");
+  const p = x.person;
+  if (x.status === "same") return h("div", { class: "okmsg", style: "font-size:12px" }, `from history (mailed ${dateOf(p.last_mailed)})` + (JSON.stringify(p.approved) !== JSON.stringify(r.base) ? ", your edits reused" : ""));
+  if (x.status === "possible") return h("div", { style: "font-size:12px" }, `Possibly ${p.name} (${x.score}%) `,
+    h("button", { onclick: async () => { await post("api/people/confirm", { name: r.base[0], person_id: p.id }); matchPeople(); } }, "same person"));
+  const box = h("div", { class: "diff" }, h("div", { class: "okmsg", style: "font-size:12px" }, `changed since ${dateOf(p.last_mailed)}`));
+  x.hunks.forEach(hk => {
+    if (hk.kind === "same") return;
+    const line = (cls, sign, ls) => ls.map(l => h("div", { class: cls }, `${sign} ${l}`));
+    if (hk.kind === "theirs") box.append(...line("dl del", "-", hk.base), ...line("dl add", "+", hk.theirs));
+    else if (hk.kind === "mine") box.append(...line("dl mine", "~", hk.mine));
+    else {
+      const pick = c => { hk.choice = c; r.lines = resolveHunks(x.hunks); renderTable(); replan(); };
+      box.append(h("div", { class: "dl cf" }, "conflict: you edited this line and the new text changed it"),
+        h("div", { class: "dl mine" }, h("button", { class: hk.choice === "mine" ? "on" : "", onclick: () => pick("mine") }, "keep yours"), ` ${hk.mine.join(" / ") || "(removed)"}`),
+        h("div", { class: "dl add" }, h("button", { class: hk.choice !== "mine" ? "on" : "", onclick: () => pick("theirs") }, "use new"), ` ${hk.theirs.join(" / ") || "(removed)"}`));
+    }
+  });
+  if (box.children.length === 1) box.append(h("div", { class: "hint" }, "no line changes"));
+  return box;
+}
+function histBar() {
+  const c = { same: 0, changed: 0, possible: 0, new: 0 }; st.rows.forEach(r => { if (r.hist) c[r.hist.status]++; });
+  $("#histbar").textContent = st.rows.length && st.rows[0].hist ? `${c.same} from history, ${c.changed} changed, ${c.possible} to confirm, ${c.new} new` : "";
+}
+async function loadPeople() {
+  try {
+    const ps = await (await api("api/people")).json(); const box = $("#peoplelist"); box.replaceChildren();
+    $("#pcount").textContent = `${ps.length} remembered`;
+    ps.slice(0, 200).forEach(p => box.append(h("div", { class: "titem" }, h("div", { class: "meta" }, h("b", {}, p.name), h("div", {}, `${p.country || ""} - mailed ${dateOf(p.last_mailed)}`)),
+      h("button", { title: "Forget", onclick: async () => { await del(`api/people/${p.id}`); loadPeople(); } }, "x"))));
+  } catch (e) { /* ignore */ }
+}
+function applyLedger(l) { st.batches = l.batches; st.stamps = l.stamps; st.expiring = l.expiring; renderAll(); replan(); }
+
+let planTimer = null;
+function replan() {
+  clearTimeout(planTimer);
+  planTimer = setTimeout(async () => {
+    if (!st.rows.length) { st.plan = []; renderAll(); return; }
+    try { st.plan = (await post("api/plan", { rows: payload(), auto: $("#auto").checked })).plan; renderAll(); } catch (e) { say(e.message); }
+  }, 200);
+}
+
+// ---- stamps <-> countries -----------------------------------------------------------------
+function needs() { const n = {}; st.rows.forEach(r => { const c = r.country || ""; n[c] = (n[c] || 0) + 1; }); return n; }
+function got() { const g = {}; st.rows.forEach((r, i) => { if (st.plan[i]) g[r.country || ""] = (g[r.country || ""] || 0) + 1; }); return g; }
+function renderAll() { renderDesigns(); renderCountries(); renderTable(); renderLedger(); $("#go").disabled = !st.rows.length || !st.stamps.length; }
+
+const dKey = (b, a) => `${b}-${a}`;
+function pairedFor(code) {
+  const out = []; for (const b of st.batches) for (const d of b.designs) if (d.countries.includes(code)) out.push({ b, d }); return out;
+}
+function renderDesigns() {
+  const box = $("#designs"); box.replaceChildren();
+  const planned = {}; st.plan.forEach(p => { if (p) { const k = dKey(p.batch_id, p.art_id); planned[k] = (planned[k] || 0) + 1; } });
+  for (const b of st.batches) {
+    const cards = h("div", { class: "cards" });
+    for (const d of b.designs) {
+      const spare = d.available - (planned[dKey(b.id, d.art)] || 0), sel = st.selDesign && st.selDesign.batch === b.id && st.selDesign.art === d.art;
+      cards.append(h("div", { class: "card" + (sel ? " sel" : ""), draggable: "true",
+        ondragstart: e => { e.dataTransfer.setData("text/plain", `${b.id}:${d.art}`); e.dataTransfer.effectAllowed = "copy"; },
+        onclick: () => { st.selDesign = sel ? null : { batch: b.id, art: d.art }; renderDesigns(); } },
+        h("img", { src: `api/stamp/art/${b.id}/${d.art}.png`, alt: `design ${d.art}` }),
+        h("small", {}, `${d.available} available` + (d.used || d.spoiled ? ` (${d.used} used${d.spoiled ? `, ${d.spoiled} spoiled` : ""})` : "")),
+        h("small", { class: "chips" }, Object.entries(d.weights).map(([w, n]) => `${n}x ${w} g`).join(", ")),
+        h("small", { class: "chips" }, d.countries.length ? d.countries.join(", ") : "not assigned"),
+        st.rows.length && d.available ? h("small", { class: "chips" }, `${spare} spare after this batch`) : ""));
+    }
+    const label = h("input", { class: "blabel", value: b.label, title: "Rename this batch",
+      onchange: async e => { try { applyLedger(await post(`api/batches/${b.id}`, { label: e.target.value })); } catch (err) { say(err.message); } } });
+    box.append(h("div", { class: "batch" }, h("div", { class: "bhead" }, label, h("span", { class: "chips" }, `${b.available} available`)), cards));
+  }
+  if (!st.batches.length) box.append(h("div", { class: "hint" }, "Load a stamps PDF."));
+  const w = $("#warn"); w.className = "hint" + (st.expiring.length ? " need" : ""); w.textContent = st.expiring.length
+    ? `${st.expiring.length} unused stamp(s) expire by ${st.expiring[st.expiring.length - 1].validity}: ${st.expiring.slice(0, 3).map(x => x.sd).join(", ")}${st.expiring.length > 3 ? ", ..." : ""}` : "";
+}
+
+function renderCountries() {
+  const box = $("#countries"); box.replaceChildren();
+  const n = needs(), g = got();
+  for (const [code, count] of Object.entries(n).sort()) {
+    const have = g[code] || 0, paired = pairedFor(code);
+    const cls = "box" + (have === count ? " full" : have < count && (paired.length || $("#auto").checked) ? " short" : "");
+    const el = h("div", { class: cls,
+      ondragover: e => { if (code) { e.preventDefault(); el.classList.add("over"); } }, ondragleave: () => el.classList.remove("over"),
+      ondrop: e => { e.preventDefault(); const [bid, aid] = e.dataTransfer.getData("text/plain").split(":").map(Number); if (bid) pair(code, bid, aid, true); },
+      onclick: () => { if (st.selDesign && code) pair(code, st.selDesign.batch, st.selDesign.art, true); } },
+      h("b", {}, code || "(no country)"), h("div", { class: "nm" }, `${st.names[code] || ""} - ${count} address${count > 1 ? "es" : ""}`));
+    const minis = h("div", { class: "minis" });
+    for (const { b, d } of paired) minis.append(h("span", { title: b.label }, h("img", { src: `api/stamp/art/${b.id}/${d.art}.png` }),
+      h("small", { class: "bt" }, `B${b.id}`), h("button", { title: "Unassign", onclick: ev => { ev.stopPropagation(); pair(code, b.id, d.art, false); } }, "x")));
+    el.append(minis);
+    if (have < count) el.append(h("div", { class: "need" }, `needs ${count - have} more stamp${count - have > 1 ? "s" : ""}` + (paired.length ? "" : " (drop a design here)")));
+    else el.append(h("div", { class: "hint" }, `${have} of ${count} stamped`));
+    box.append(el);
+  }
+  if (!Object.keys(n).length) box.append(h("div", { class: "hint" }, "Load an addresses CSV."));
+}
+async function pair(country, batch, art, on) { try { applyLedger(await post("api/pair", { country, batch, art, on })); st.selDesign = null; } catch (e) { say(e.message); } }
+
+// ---- ledger table -------------------------------------------------------------------------
+function renderLedger() {
+  const tb = $("#ltbl tbody"); tb.replaceChildren();
+  for (const s of st.stamps) {
+    const sel = h("select", { onchange: async () => { try { applyLedger(await post(`api/stamp/${s.sd}/status`, { status: sel.value })); } catch (e) { say(e.message); } } },
+      ...["available", "used", "spoiled"].map(v => h("option", { value: v }, v)));
+    sel.value = s.status;
+    tb.append(h("tr", {}, h("td", {}, s.sd), h("td", {}, `B${s.batch_id}`), h("td", {}, String(s.art_id)), h("td", {}, String(s.weight)), h("td", {}, s.validity || ""), h("td", {}, sel), h("td", {}, (s.used_for || "").split("|")[0])));
+  }
+  $("#ledgerbtn").textContent = ($("#ledger").hidden ? "Show" : "Hide") + ` stamp ledger (${st.stamps.length})`;
+}
+
+// ---- table --------------------------------------------------------------------------------
+function renderTable() {
+  const tb = $("#tbl tbody"); tb.replaceChildren(); histBar();
+  st.rows.forEach((r, i) => {
+    const ta = h("textarea", { rows: String(Math.max(3, r.lines.length)), oninput: () => { r.lines = ta.value.split("\n").map(s => s.trim()).filter(Boolean); replan(); } });
+    ta.value = r.lines.join("\n");
+    const cc = h("input", { class: "cc", maxlength: "2", value: r.country || "", oninput: () => { r.country = cc.value.toUpperCase(); replan(); } });
+    const wi = h("input", { class: "cc", type: "number", min: "1", placeholder: String(jobWeight()), value: r.weight || "", oninput: () => { r.weight = wi.value ? +wi.value : null; replan(); } });
+    const p = st.plan[i], need = +r.weight || jobWeight();
+    const stamp = p ? h("div", { class: "chips" }, `${p.sd}${p.weight ? ` (${p.weight} g)` : ""}${p.reprint ? " reprint" : ""}`) : h("div", { class: "need" }, `needs stamp (${r.country || "?"}, ${need} g)`);
+    const tr = h("tr", { class: (st.selRow === i ? "sel " : "") + (st.plan.length && !p ? "held" : "") }, h("td", {}, String(r.n)), h("td", {}, ta), h("td", {}, cc), h("td", {}, wi),
+      h("td", {}, st.plan.length ? stamp : ""), h("td", {}, histCell(r), h("div", { class: "rev" }, r.review || "")));
+    tr.addEventListener("click", () => select(i, tr));
+    tb.append(tr);
+  });
+}
+async function select(i, tr) {
+  st.selRow = i; document.querySelectorAll("#tbl tr.sel").forEach(x => x.classList.remove("sel")); tr.classList.add("sel");
+  const r = st.rows[i]; $("#pmsg").textContent = "Rendering..."; $("#pmsg").className = "hint"; $("#pimg").hidden = true;
+  try {
+    const res = await api("api/preview", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lines: r.lines, country: r.country, weight: +r.weight || jobWeight(), auto: $("#auto").checked, template: tplName() }) });
+    $("#pimg").src = URL.createObjectURL(await res.blob()); $("#pimg").hidden = false; $("#pmsg").textContent = "Landscape template; rotation is applied in the PDF.";
+  } catch (e) { $("#pmsg").textContent = e.message; $("#pmsg").className = "hint err"; }
+}
+
+// ---- generate -----------------------------------------------------------------------------
+async function generate() {
+  const out = $("#out"); out.className = "row"; out.textContent = "Generating...";
+  try {
+    const r = await post("api/generate", { rows: payload(), template: tplName(), auto: $("#auto").checked, rotate: +$("#rotate").value, safe: +$("#safe").value, mark_used: $("#markused").checked });
+    out.className = "row okmsg"; out.replaceChildren(h("a", { href: r.url, download: "envelopes_portrait.pdf" }, `Download ${r.pages} envelope${r.pages > 1 ? "s" : ""} (PDF)`));
+    showResult(r); applyLedger(r); loadPeople();
+  } catch (e) { out.className = "row err"; out.textContent = e.message; }
+}
+function showResult(r) {
+  const tb = $("#log tbody"); tb.replaceChildren();
+  r.log.forEach((l, i) => tb.append(h("tr", {}, h("td", {}, String(i + 1)), h("td", {}, l.name), h("td", {}, l.country), h("td", {}, `${l.need} g`), h("td", {}, `${l.sd} (${l.weight} g)`), h("td", {}, String(l.art)))));
+  $("#unused").className = "hint" + (r.held.length ? " need" : "");
+  $("#unused").textContent = r.held.length ? `Held back, no stamp available: ${r.held.map(x => `${x.name} (${x.country || "?"}, ${x.weight} g)`).join(", ")}. Load more stamps later and run again with just these.` : "Every address got a stamp.";
+  $("#logsec").hidden = false;
+}
+
+async function refreshStatus() {
+  try {
+    const s = await (await api("api/status")).json();
+    $("#status").textContent = `parser: ${s.parser}`;
+    if (s.parser !== "ready" && !s.parser.startsWith("error")) setTimeout(refreshStatus, 4000);
+  } catch { $("#status").textContent = "offline"; }
+}
+
+bindDrop($("#dAddr"), $("#fAddr"), loadAddresses);
+bindDrop($("#dStamps"), $("#fStamps"), loadStamps);
+bindDrop($("#dTpl"), $("#fTpl"), addTemplate);
+$("#reclean").addEventListener("click", reclean);
+$("#go").addEventListener("click", generate);
+$("#ledgerbtn").addEventListener("click", () => { $("#ledger").hidden = !$("#ledger").hidden; renderLedger(); });
+$("#auto").addEventListener("change", replan);
+$("#jobw").addEventListener("change", replan);
+api("api/ledger").then(r => r.json()).then(applyLedger).catch(() => {});
+
+
+// ---- drawer ----------------------------------------------------------------------------------
+const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+function drawer(open) { $("#drawer").classList.toggle("open", open); $("#scrim").classList.toggle("on", open && !document.body.classList.contains("pinned")); }
+$("#menu").addEventListener("click", () => drawer(!$("#drawer").classList.contains("open") && !document.body.classList.contains("pinned")));
+$("#scrim").addEventListener("click", () => drawer(false));
+$("#pin").addEventListener("click", () => { const p = document.body.classList.toggle("pinned"); store.set("em.pin", p ? "1" : "0"); $("#pin").textContent = p ? "Unpin" : "Pin"; drawer(p); });
+if (store.get("em.pin") === "1") { document.body.classList.add("pinned"); $("#pin").textContent = "Unpin"; }
+
+// ---- stores: templates, printers, profiles -----------------------------------------------------
+Object.assign(st, { templates: [], printers: [], profiles: [], pid: null, tpl: "", pending: {} });
+const del = path => api(path, { method: "DELETE" }).then(r => r.json());
+const markDirty = () => { if (st.pid) $("#pstate").textContent = "Unsaved changes in this profile."; };
+
+async function loadStores() {
+  [st.templates, st.printers, st.profiles] = await Promise.all(["api/templates", "api/printers", "api/profiles"].map(p => api(p).then(r => r.json())));
+  renderTemplates(); renderPrinters(); renderProfiles();
+}
+function renderTemplates() {
+  const box = $("#tlist"); box.replaceChildren();
+  if (!st.templates.length) box.append(h("div", { class: "hint" }, "No templates yet. Add an SVG below."));
+  for (const t of st.templates) {
+    const meta = t.error ? h("div", { class: "need" }, t.error) : h("div", {}, `${t.width_mm} x ${t.height_mm} mm, ${t.slots} address lines`);
+    box.append(h("div", { class: "titem" + (st.tpl === t.name ? " act" : "") },
+      h("img", { src: `api/templates/${encodeURIComponent(t.name)}.png?m=${t.modified}`, title: "Use this template", onclick: () => { st.tpl = t.name; renderTemplates(); markDirty(); } }),
+      h("div", { class: "meta" }, h("b", {}, t.name), meta),
+      h("button", { title: "Delete", onclick: async () => { if (confirm(`Delete template "${t.name}"?`)) { st.templates = await del(`api/templates/${encodeURIComponent(t.name)}`); if (st.tpl === t.name) st.tpl = st.templates[0] ? st.templates[0].name : ""; renderTemplates(); } } }, "x")));
+  }
+}
+async function addTemplate(file) {
+  try {
+    say(""); const r = await (await api("api/templates", { method: "POST", body: form({ file, name: file.name.replace(/\.svg$/i, "") }) })).json();
+    st.templates = r.templates; st.tpl = r.name; $("#tTpl").textContent = `added "${r.name}"`; renderTemplates(); markDirty();
+  } catch (e) { say(e.message); }
+}
+
+function fillPrinterSelect(selected) {
+  const sel = $("#psel"), cur = selected !== undefined ? selected : sel.value;
+  sel.replaceChildren(h("option", { value: "" }, "(choose printer)"), ...st.printers.map(p => h("option", { value: p.id }, p.name)));
+  sel.value = st.printers.some(p => p.id === cur) ? cur : (st.printers[0] ? st.printers[0].id : "");
+}
+function renderPrinters() {
+  const box = $("#plist"); box.replaceChildren();
+  if (!st.printers.length) box.append(h("div", { class: "hint" }, "No printers yet. Add one below."));
+  for (const p of st.printers) box.append(h("div", { class: "titem" }, h("div", { class: "meta" }, h("b", {}, p.name), h("div", {}, p.uri)),
+    h("button", { title: "Remove", onclick: async () => { if (confirm(`Remove printer "${p.name}"?`)) { st.printers = await del(`api/printers/${p.id}`); renderPrinters(); } } }, "x")));
+  fillPrinterSelect();
+}
+$("#pradd").addEventListener("click", async () => {
+  try { say(""); st.printers = await post("api/printers", { name: $("#prname").value, uri: $("#praddr").value }); $("#prname").value = $("#praddr").value = ""; renderPrinters(); }
+  catch (e) { say(e.message); }
+});
+
+function renderProfiles() {
+  const sel = $("#profile"); sel.replaceChildren(...st.profiles.map(p => h("option", { value: p.id }, p.name)));
+  if (st.profiles.length) sel.value = st.profiles.some(p => p.id === st.pid) ? st.pid : st.profiles[0].id;
+}
+function applyProfile(id) {
+  const p = st.profiles.find(x => x.id === id); if (!p) return;
+  st.pid = id; store.set("em.profile", id);
+  st.tpl = st.templates.some(t => t.name === p.template) ? p.template : (st.templates[0] ? st.templates[0].name : "");
+  $("#rotate").value = String(p.rotate != null ? p.rotate : 90); $("#safe").value = p.safe || 0;
+  fillPrinterSelect(p.printer || ""); st.pending = p.settings || {};
+  renderProfiles(); renderTemplates(); $("#pstate").textContent = `Profile "${p.name}" loaded.`;
+  if ($("#psel").value) printerQuery(); else { pq = null; $("#pinfo").textContent = "Choose or add a printer (menu > Printers)."; }
+}
+const profileBody = (id, name) => ({ id, name, task: "envelopes", template: st.tpl, printer: $("#psel").value, rotate: +$("#rotate").value, safe: +$("#safe").value, settings: pSettings() });
+async function saveProfile(body, keepId) {
+  try {
+    say(""); const before = new Set(st.profiles.map(p => p.id)); st.profiles = await post("api/profiles", body);
+    const created = st.profiles.find(p => !before.has(p.id)); st.pid = keepId || (created ? created.id : st.pid);
+    store.set("em.profile", st.pid); renderProfiles(); $("#pstate").textContent = "Saved.";
+  } catch (e) { say(e.message); }
+}
+$("#profile").addEventListener("change", e => applyProfile(e.target.value));
+$("#psave").addEventListener("click", () => { const p = st.profiles.find(x => x.id === st.pid); if (!p) return say("Pick or create a profile first"); saveProfile(profileBody(p.id, p.name), p.id); });
+$("#psaveas").addEventListener("click", async () => { const n = $("#pnewname").value.trim(); if (!n) return say("Type a name for the new profile"); await saveProfile(profileBody(undefined, n), null); $("#pnewname").value = ""; });
+$("#pdel").addEventListener("click", async () => {
+  const p = st.profiles.find(x => x.id === st.pid);
+  if (p && confirm(`Delete profile "${p.name}"?`)) { st.profiles = await del(`api/profiles/${p.id}`); st.pid = null; renderProfiles(); if (st.profiles[0]) applyProfile(st.profiles[0].id); }
+});
+
+// ---- IPP printing ---------------------------------------------------------------------------
+const opt = (sel, items, pick) => { sel.replaceChildren(); for (const [v, t] of items) sel.append(h("option", { value: v }, t)); if (pick !== undefined) sel.value = pick; };
+let pq = null, jobSeq = 0;
+async function printerQuery() {
+  const info = $("#pinfo"), id = $("#psel").value; pq = null;
+  info.className = "hint";
+  if (!id) { info.textContent = "Choose or add a printer (menu > Printers)."; return; }
+  info.textContent = "Asking the printer...";
+  try {
+    pq = await (await api(`api/printers/${id}/query`, { method: "POST" })).json(); pq.id = id;
+    const m = pq.margins_mm, mt = Object.keys(m).length ? " | margins mm " + ["top", "bottom", "left", "right"].map(k => k[0].toUpperCase() + ":" + (m[k] || ["?"]).join("/")).join(" ") : "";
+    const f = pq.formats, auto = f.includes("application/pdf") ? "PDF" : f.includes("image/pwg-raster") ? `PWG raster @ ${pq.dpi} dpi` : f.includes("image/jpeg") ? `JPEG @ ${pq.dpi} dpi` : null;
+    info.textContent = `${pq.model} - ${pq.state} (${pq.reasons.join(", ")}) | will send: ${auto || "NOTHING (no usable format)"}${mt} | formats: ${f.join(", ")}`;
+    if (!auto) info.className = "hint err";
+    fillPickers(pq, st.pending || {});
+  } catch (e) { info.className = "hint err"; info.textContent = e.message; }
+}
+function fillPickers(q, s) {
+  const c6 = q.media.find(x => /c6|114x162/i.test(x));
+  const size = s.size_mm || !s.media ? (s.size_mm ? "custom" : (c6 || "custom")) : (q.media.includes(s.media) ? s.media : "custom");
+  opt($("#psize"), [["custom", "Custom 114 x 162 mm"], ...q.media.map(x => [x, x])], size);
+  const pick = (list, want, dflt) => list.includes(want) ? want : (want === "" ? "" : dflt);
+  opt($("#ptype"), [["", "(printer default)"], ...q.types.map(x => [x, x])], pick(q.types, s.type, q.types.includes("envelope") ? "envelope" : ""));
+  opt($("#psrc"), [["", "(printer default)"], ...q.sources.map(x => [x, x])], pick(q.sources, s.source, ""));
+  opt($("#pscale"), [["", "(printer default)"], ...q.scaling.map(x => [x, x])], pick(q.scaling, s.scaling, q.scaling.includes("none") ? "none" : ""));
+  $("#port").value = String(s.orientation != null ? s.orientation : 3); $("#pfmt").value = s.format || "auto";
+}
+function pSettings() {
+  const size = $("#psize").value;
+  if (!size) return st.pending || {};
+  return { size_mm: size === "custom" ? [114, 162] : null, media: size === "custom" ? "" : size, type: $("#ptype").value,
+    source: $("#psrc").value, scaling: $("#pscale").value, orientation: +$("#port").value, format: $("#pfmt").value };
+}
+async function printerPrint(scope) {
+  const j = $("#pjob");
+  if (!pq) { j.className = "row err"; j.textContent = "Choose a printer and query it first."; return; }
+  if (scope === "row" && st.selRow === null) { j.className = "row err"; j.textContent = "Click an address row first."; return; }
+  const ready = st.plan.filter(Boolean).length, what = scope === "test" ? "the C6 test pattern (1 page)" : scope === "row" ? `envelope for ${st.rows[st.selRow].lines[0]} (1 page)` : `${ready} of ${st.rows.length} envelopes (those with a stamp)`;
+  if (!confirm(`Send ${what} to ${pq.model}?`)) return;
+  const my = ++jobSeq; j.className = "row"; j.textContent = "Sending...";
+  try {
+    const r = await post("api/printer/print", { scope, index: st.selRow, rows: payload(), auto: $("#auto").checked, template: tplName(),
+      rotate: +$("#rotate").value, safe: +$("#safe").value, printer: pq.id, settings: pSettings() });
+    if (r.designs) { if (scope !== "test") showResult({ log: [], held: r.held || [] }); applyLedger(r); }
+    const warn = r.unsupported.length ? ` (printer ignored: ${r.unsupported.join(", ")})` : "";
+    j.className = "row okmsg"; j.textContent = `Job ${r.job_id} sent (${r.format}), ${r.pages} page(s)${r.jobs.length > 1 ? ` as ${r.jobs.length} jobs` : ""}${warn}`;
+    for (let i = 0; i < 8; i++) {
+      await new Promise(res => setTimeout(res, 2500));
+      if (my !== jobSeq) return;
+      const s = await (await api(`api/printer/job/${r.job_id}?printer=${pq.id}`)).json();
+      j.textContent = `Job ${r.job_id}: ${s.state}${s.sheets != null ? `, sheets ${s.sheets}` : ""}${warn}`;
+      if (["completed", "canceled", "aborted"].includes(s.state)) break;
+    }
+  } catch (e) { j.className = "row err"; j.textContent = e.message; }
+}
+$("#pq").addEventListener("click", printerQuery);
+$("#psel").addEventListener("change", () => { st.pending = pSettings(); printerQuery(); markDirty(); });
+for (const id of ["#rotate", "#safe", "#psize", "#ptype", "#psrc", "#pscale", "#port", "#pfmt"]) $(id).addEventListener("change", markDirty);
+$("#ptest").addEventListener("click", () => printerPrint("test"));
+$("#prow").addEventListener("click", () => printerPrint("row"));
+$("#pall").addEventListener("click", () => printerPrint("all"));
+loadPeople();
+loadStores().then(() => { const want = store.get("em.profile"), p = st.profiles.find(x => x.id === want) || st.profiles[0]; if (p) applyProfile(p.id); });
+refreshStatus(); renderAll();
+Promise.all([api("api/status").then(r => r.json()), api("api/ledger").then(r => r.json())]).then(([s, l]) => { if (!document.body.classList.contains("pinned") && !(s.templates && l.designs.length)) drawer(true); }).catch(() => {});
+</script>
+</body>
+</html>

@@ -1,0 +1,2 @@
+worldwide.yaml is from https://github.com/OpenCageData/address-formatting (MIT licence, OpenCage GmbH).
+Refresh it by replacing this file with conf/countries/worldwide.yaml from that repository.

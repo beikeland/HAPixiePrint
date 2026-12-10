@@ -1,0 +1,104 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+.cache/
+*.cover
+.hypothesis/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# ---- Runtime / local data (HA add-on volumes) ----
+# These live under CONFIG_DIR / DATA_DIR at runtime
+cfg/
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Generated / temporary output
+tmp/
+temp/
+*.tmp
+envelope_merge_out/
+/out/
+
+# Local fonts the operator drops in
+fonts/
+*.otf
+*.ttf
+*.woff
+*.woff2
+
+# Uploaded / generated media that should not be committed
+*.pdf
+!docs/**/*.pdf
+stamps/
+templates/
+!app/static/
+
+# ---- Home Assistant / Docker ----
+# Local override of the add-on config
+config.local.yaml
+*.log
+
+# ---- Editors & OS ----
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+*~
+*.swp
+*.swo
+.idea/
+.vscode/
+*.code-workspace
+*.sublime-project
+*.sublime-workspace
+
+# ---- Secrets / local overrides ----
+.env
+.env.*
+!.env.example
+secrets.yaml
+*.pem
+*.key
+
+# ---- Optional: large libpostal data (downloaded on first start) ----
+# Keep this ignored so the repo stays small
+libpostal/
+**/libpostal/
+
