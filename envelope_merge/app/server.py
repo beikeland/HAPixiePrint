@@ -8,11 +8,13 @@ from fastapi.responses import FileResponse, Response
 
 from core import ipp, pwg, render
 from core.addresses import COUNTRIES_FR, clean_csv_text
+from core.jobs import Jobs
 from core.ledger import Ledger, member_key
 from core.people import People, resolve as merge_resolve
 from core.store import JsonList, safe_name
 from core.stampcrop import read_stamps
 from core.testpattern import c6_test_pdf
+from routers import jobs as jobs_router
 
 CONFIG = Path(os.environ.get("CONFIG_DIR", "/config"))
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
@@ -26,7 +28,9 @@ for d in (CONFIG, DATA, OUT, TEMPLATES):
 app = FastAPI()
 LEDGER = Ledger(DATA / "ledger.db")
 PEOPLE = People(DATA / "people.db")
+JOBS = Jobs(DATA / "jobs.db")
 S = {"raw": "", "rows": [], "parser": "missing"}
+app.include_router(jobs_router.make_router(JOBS, lambda: S["rows"]))
 
 
 
