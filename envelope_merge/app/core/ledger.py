@@ -8,12 +8,25 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS arts(id INTEGER PRIMARY KEY, hash TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, label TEXT, filename TEXT, uploaded REAL);
 CREATE TABLE IF NOT EXISTS stamps(sd TEXT PRIMARY KEY, batch_id INTEGER, art_id INTEGER, weight INTEGER, validity TEXT,
-  status TEXT DEFAULT 'available', used_for TEXT, used_at REAL, png BLOB, w INTEGER, h INTEGER, added REAL);
+  status TEXT DEFAULT 'available', used_for TEXT, used_at REAL, png BLOB, w INTEGER, h INTEGER, added REAL,
+  reserved_job_id INTEGER);
 CREATE TABLE IF NOT EXISTS pairs(country TEXT, batch_id INTEGER, art_id INTEGER, PRIMARY KEY(country, batch_id, art_id));
 """
 STATUSES = ("available", "used", "spoiled")
 REPRINT_WINDOW = 12 * 3600
 DEFAULT_WEIGHT = 20          # stamps whose weight limit could not be read are treated as 20 g
+
+
+class StampError(ValueError):
+    pass
+
+
+def _pick(avail, pairs, taken, country, need, auto):
+    """Lightest free stamp that is heavy enough and whose (batch, design) is paired with the country (any, if auto)."""
+    for s in avail:
+        if s["sd"] not in taken and s["weight"] >= need and (auto or (s["batch_id"], s["art_id"]) in pairs.get(country, ())):
+            return s
+    return None
 
 
 def member_key(lines, country):
@@ -34,6 +47,9 @@ class Ledger:
                 c.execute("ALTER TABLE stamps ADD COLUMN weight INTEGER")
             if "batch_id" not in cols:
                 c.execute("ALTER TABLE stamps ADD COLUMN batch_id INTEGER")
+            if "reserved_job_id" not in cols:
+                c.execute("ALTER TABLE stamps ADD COLUMN reserved_job_id INTEGER")
+            c.execute("CREATE INDEX IF NOT EXISTS stamps_reserved ON stamps(reserved_job_id)")
             if c.execute("SELECT COUNT(*) FROM stamps WHERE batch_id IS NULL").fetchone()[0]:
                 c.execute("INSERT OR IGNORE INTO batches(id, label, filename, uploaded) VALUES (1, 'Earlier uploads', '', ?)", (time.time(),))
                 c.execute("UPDATE stamps SET batch_id=1 WHERE batch_id IS NULL")
@@ -85,7 +101,9 @@ class Ledger:
                         "SELECT COALESCE(weight, ?) AS wt, COUNT(*) FROM stamps WHERE batch_id=? AND art_id=? AND status='available' GROUP BY wt ORDER BY wt",
                         (DEFAULT_WEIGHT, b["id"], aid))}
                     countries = [r[0] for r in c.execute("SELECT country FROM pairs WHERE batch_id=? AND art_id=? ORDER BY country", (b["id"], aid))]
-                    designs.append({"art": aid, "weights": wts, "countries": countries, **{s: n.get(s, 0) for s in STATUSES}})
+                    reserved = c.execute("SELECT COUNT(*) FROM stamps WHERE batch_id=? AND art_id=? AND status='available' AND reserved_job_id IS NOT NULL",
+                                         (b["id"], aid)).fetchone()[0]
+                    designs.append({"art": aid, "weights": wts, "countries": countries, "reserved": reserved, **{s: n.get(s, 0) for s in STATUSES}})
                 out.append({"id": b["id"], "label": b["label"], "filename": b["filename"], "uploaded": b["uploaded"],
                             "available": sum(d["available"] for d in designs), "designs": designs})
         return out
@@ -93,7 +111,7 @@ class Ledger:
     def stamps(self):
         with self._c() as c:
             return [dict(r) for r in c.execute(
-                "SELECT sd, batch_id, art_id, COALESCE(weight, 20) AS weight, validity, status, used_for, used_at FROM stamps ORDER BY rowid")]
+                "SELECT sd, batch_id, art_id, COALESCE(weight, 20) AS weight, validity, status, used_for, used_at, reserved_job_id FROM stamps ORDER BY rowid")]
 
     def png(self, sd=None, batch_id=None, art_id=None):
         with self._c() as c:
@@ -133,7 +151,7 @@ class Ledger:
         """assignments: [(sd, member_key)] -> mark used."""
         with self._c() as c:
             for sd, key in assignments:
-                c.execute("UPDATE stamps SET status='used', used_for=?, used_at=? WHERE sd=?", (key, time.time(), sd))
+                c.execute("UPDATE stamps SET status='used', used_for=?, used_at=?, reserved_job_id=NULL WHERE sd=?", (key, time.time(), sd))
 
     # -- allocation -------------------------------------------------------------------------
     def plan(self, rows, auto=False, reuse=False):
@@ -143,7 +161,7 @@ class Ledger:
             for r in c.execute("SELECT country, batch_id, art_id FROM pairs"):
                 pairs.setdefault(r["country"], set()).add((r["batch_id"], r["art_id"]))
             avail = [dict(r) for r in c.execute(
-                "SELECT sd, batch_id, art_id, COALESCE(weight, 20) AS weight FROM stamps WHERE status='available' "
+                "SELECT sd, batch_id, art_id, COALESCE(weight, 20) AS weight FROM stamps WHERE status='available' AND reserved_job_id IS NULL "
                 "ORDER BY COALESCE(weight, 20), validity IS NULL, validity, rowid")]
             recent = {r["used_for"]: dict(r) for r in c.execute(
                 "SELECT sd, batch_id, art_id, used_for FROM stamps WHERE status='used' AND used_at>? ORDER BY used_at",
@@ -156,13 +174,69 @@ class Ledger:
                 p = recent[key]
                 out.append({"sd": p["sd"], "batch_id": p["batch_id"], "art_id": p["art_id"], "weight": None, "reprint": True}); continue
             need = int(row.get("weight") or DEFAULT_WEIGHT)
-            ok = None
-            for s in avail:                      # lightest first: the smallest stamp that is heavy enough wins
-                if s["sd"] not in taken and s["weight"] >= need and (auto or (s["batch_id"], s["art_id"]) in pairs.get(country, ())):
-                    ok = s; break
+            ok = _pick(avail, pairs, taken, country, need, auto)     # lightest first: the smallest stamp that is heavy enough wins
             if ok:
                 taken.add(ok["sd"])
                 out.append({"sd": ok["sd"], "batch_id": ok["batch_id"], "art_id": ok["art_id"], "weight": ok["weight"], "reprint": False})
             else:
                 out.append(None)
         return out
+
+    # -- job reservation --------------------------------------------------------------------
+    def plan_job(self, rows, job_id, overrides=None, auto=False):
+        """Propose a concrete stamp for every row of a job. Nothing is reserved.
+        rows: [{lines, country, weight}]; overrides: {row index: sd} chosen by the operator, honoured whatever the
+        pairing says. Stamps held by other jobs are never offered; this job's own reservations count as free.
+        -> per row {sd, batch_id, art_id, weight, paired, override} or None (no stamp available).
+        A design may be paired with several countries, and a country with several designs and batches; weight only
+        sets a minimum, so one job can mix designs, batches and weights."""
+        overrides = overrides or {}
+        with self._c() as c:
+            pairs = {}
+            for r in c.execute("SELECT country, batch_id, art_id FROM pairs"):
+                pairs.setdefault(r["country"], set()).add((r["batch_id"], r["art_id"]))
+            avail = [dict(r) for r in c.execute(
+                "SELECT sd, batch_id, art_id, COALESCE(weight, 20) AS weight FROM stamps WHERE status='available' "
+                "AND (reserved_job_id IS NULL OR reserved_job_id=?) ORDER BY COALESCE(weight, 20), validity IS NULL, validity, rowid",
+                (job_id,))]
+        by_sd = {s["sd"]: s for s in avail}
+        taken, out = set(), [None] * len(rows)
+
+        def entry(s, country, override):
+            return {"sd": s["sd"], "batch_id": s["batch_id"], "art_id": s["art_id"], "weight": s["weight"],
+                    "paired": (s["batch_id"], s["art_id"]) in pairs.get(country, ()), "override": override}
+
+        for i, sd in overrides.items():                      # operator's choices first, so automatic picks avoid them
+            if not 0 <= i < len(rows):
+                raise StampError(f"No recipient {i} to assign a stamp to")
+            s = by_sd.get(sd)
+            if not s or sd in taken:
+                raise StampError(f"Stamp {sd} is not available")
+            need = int(rows[i].get("weight") or DEFAULT_WEIGHT)
+            if s["weight"] < need:
+                raise StampError(f"Stamp {sd} covers {s['weight']} g but recipient {i + 1} needs {need} g")
+            taken.add(sd)
+            out[i] = entry(s, (rows[i].get("country") or "").upper(), True)
+        for i, row in enumerate(rows):
+            if out[i] is not None:
+                continue
+            country = (row.get("country") or "").upper()
+            ok = _pick(avail, pairs, taken, country, int(row.get("weight") or DEFAULT_WEIGHT), auto)
+            if ok:
+                taken.add(ok["sd"])
+                out[i] = entry(ok, country, False)
+        return out
+
+    def reserve(self, job_id, sds):
+        """Hold these stamps for the job, all or nothing. Fails if any is used, spoiled or held by another job."""
+        with self._c() as c:
+            for sd in sds:
+                cur = c.execute("UPDATE stamps SET reserved_job_id=? WHERE sd=? AND status='available' "
+                                "AND (reserved_job_id IS NULL OR reserved_job_id=?)", (job_id, sd, job_id))
+                if cur.rowcount != 1:
+                    raise StampError(f"Stamp {sd} is no longer available")          # leaving the block rolls back the rest
+
+    def release(self, job_id):
+        """Free every stamp held by the job (safe to call more than once). -> number released."""
+        with self._c() as c:
+            return c.execute("UPDATE stamps SET reserved_job_id=NULL WHERE reserved_job_id=?", (job_id,)).rowcount
