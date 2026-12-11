@@ -133,4 +133,22 @@ class Jobs:
         return self.get(job_id)
 
     def cancel(self, job_id):
-        return self.transition(job_id, "cancelled")
+        """Cancel and forget the stamp choices; the caller releases the ledger reservation."""
+        with self._c() as c:
+            cur = self._require(c, job_id)["status"]
+            if "cancelled" not in TRANSITIONS[cur]:
+                raise JobError(f"A {cur} job cannot become cancelled")
+            c.execute("UPDATE jobs SET status='cancelled', updated=? WHERE id=?", (time.time(), job_id))
+            c.execute("UPDATE job_recipients SET stamp_sd=NULL WHERE job_id=?", (job_id,))
+        return self.get(job_id)
+
+    def mark_ready(self, job_id, assignments):
+        """draft -> ready, recording the reserved stamp of each recipient. assignments: {seq: sd}."""
+        with self._c() as c:
+            cur = self._require(c, job_id)["status"]
+            if cur != "draft":
+                raise JobError(f"Only a draft job can reserve stamps (this one is {cur})")
+            c.executemany("UPDATE job_recipients SET stamp_sd=? WHERE job_id=? AND seq=?",
+                          [(sd, job_id, seq) for seq, sd in assignments.items()])
+            c.execute("UPDATE jobs SET status='ready', updated=? WHERE id=?", (time.time(), job_id))
+        return self.get(job_id)
