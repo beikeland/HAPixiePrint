@@ -4,6 +4,8 @@ import fitz  # pymupdf
 import numpy as np
 import zxingcpp
 
+from . import matrix
+
 DPI = 208
 WEIGHT_RE = re.compile(r"Max\s*(\d+)\s*g", re.I)
 SD_RE = re.compile(r"SD\s*:\s*(\S+)", re.I)
@@ -94,7 +96,7 @@ def add_borders(pix, n):
 
 
 def read_stamps(pdf_path):
-    """-> [{sd, art (artwork hash), validity (ISO), png, w, h}] in sheet order."""
+    """-> [{sd, weight, art (artwork hash), validity (ISO), png, w, h, dm (Data Matrix record or None)}] in sheet order."""
     out, order, pad = [], {}, 0.5 / 25.4 * 72
     for page in fitz.open(pdf_path):
         arts = [i for i in page.get_image_info(xrefs=True, hashes=True) if i["width"] > 100]
@@ -105,7 +107,11 @@ def read_stamps(pdf_path):
             clip = (s["rect"] + (-pad, -pad, pad, pad)) & page.rect
             pix = page.get_pixmap(dpi=DPI, clip=clip, alpha=False)
             pix.set_dpi(DPI, DPI)
+            try:                                             # the Data Matrix: payload kept, symbol redrawn exactly at render
+                dm = matrix.from_page(page, s["rect"], pix, DPI, 1)
+            except Exception:                                # noqa: BLE001  (a stamp without it still imports)
+                dm = None
             pix = add_borders(pix, 1)
             out.append({"sd": s["sd"], "weight": s["weight"], "art": art_hash, "validity": s["validity"], "png": pix.tobytes("png"),
-                        "w": pix.width, "h": pix.height})
+                        "w": pix.width, "h": pix.height, "dm": dm})
     return out

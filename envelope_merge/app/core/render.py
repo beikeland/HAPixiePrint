@@ -3,6 +3,8 @@ import base64, os, re, shutil, subprocess, tempfile
 import fitz
 from lxml import etree
 
+from . import matrix
+
 SVG = "http://www.w3.org/2000/svg"
 NS = {"svg": SVG, "inkscape": "http://www.inkscape.org/namespaces/inkscape",
       "xlink": "http://www.w3.org/1999/xlink"}
@@ -56,8 +58,24 @@ def build_svg(template, lines, slots, stamp, tf=None):
     img.set("x", f"{x + (w - iw) / 2:.4f}"); img.set("y", f"{y + (h - ih) / 2:.4f}")
     img.set("width", f"{iw:.4f}"); img.set("height", f"{ih:.4f}")
     img.set("preserveAspectRatio", "none"); img.set(LABEL, "Stamp")
-    img.set(f"{{{NS['xlink']}}}href", "data:image/png;base64," + base64.b64encode(stamp["png"]).decode())
+    png, overlay = stamp["png"], None
+    dm = stamp.get("dm")
+    if dm and dm.get("vector"):                              # redraw the Data Matrix crisply instead of resampling its bitmap
+        try:
+            grid = matrix.page_grid(dm)
+            png = matrix.blank(png, dm["rect"])
+            x0, y0, x1, y1 = dm["rect"]
+            kx, ky = iw / stamp["w"], ih / stamp["h"]
+            overlay = etree.Element(f"{{{SVG}}}path")
+            overlay.set("d", matrix.svg_path(grid, float(img.get("x")) + x0 * kx, float(img.get("y")) + y0 * ky,
+                                             (x1 - x0) * kx, (y1 - y0) * ky))
+            overlay.set("fill", "#000000"); overlay.set("stroke", "none"); overlay.set(LABEL, "Matrix")
+        except Exception:                                    # noqa: BLE001  (keep the raster matrix)
+            png, overlay = stamp["png"], None
+    img.set(f"{{{NS['xlink']}}}href", "data:image/png;base64," + base64.b64encode(png).decode())
     rect.getparent().replace(rect, img)
+    if overlay is not None:
+        img.addnext(overlay)
     if tf:
         g = etree.Element(f"{{{SVG}}}g")
         g.set("transform", f"translate({tf[1]:.4f} {tf[2]:.4f}) scale({tf[0]:.5f})")
