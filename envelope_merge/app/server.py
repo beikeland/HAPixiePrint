@@ -14,7 +14,7 @@ from core.people import People, resolve as merge_resolve
 from core.store import JsonList, safe_name
 from core.stampcrop import read_stamps
 from core.testpattern import c6_test_pdf
-from routers import jobs as jobs_router
+from routers import job_print as job_print_router, jobs as jobs_router
 
 CONFIG = Path(os.environ.get("CONFIG_DIR", "/config"))
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
@@ -31,6 +31,18 @@ PEOPLE = People(DATA / "people.db")
 JOBS = Jobs(DATA / "jobs.db")
 S = {"raw": "", "rows": [], "parser": "missing"}
 app.include_router(jobs_router.make_router(JOBS, LEDGER, lambda: S["rows"]))
+
+
+def _job_print_config(job, body):
+    """Where and how to print a job: the request's choices, else the job's profile, else the first template."""
+    prof = PROFILES.get(body.get("profile") or job.get("profile_id") or "") or {}
+    return {"template": _tpath(body.get("template") or prof.get("template")),
+            "uri": _printer_uri({"printer": body.get("printer") or prof.get("printer"), "uri": body.get("uri")}),
+            "rotate": int(body.get("rotate", prof.get("rotate", 90))), "safe": float(body.get("safe", prof.get("safe", 0)) or 0),
+            "settings": {**prof.get("settings", {}), **(body.get("settings") or {})}}
+
+
+app.include_router(job_print_router.make_router(JOBS, LEDGER, PEOPLE, _job_print_config))
 
 
 
