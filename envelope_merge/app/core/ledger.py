@@ -236,7 +236,15 @@ class Ledger:
                 if cur.rowcount != 1:
                     raise StampError(f"Stamp {sd} is no longer available")          # leaving the block rolls back the rest
 
-    def release(self, job_id):
-        """Free every stamp held by the job (safe to call more than once). -> number released."""
+    def release(self, job_id, sds=None):
+        """Free the stamps held by the job, or only the given ones (safe to call more than once). -> number released."""
         with self._c() as c:
-            return c.execute("UPDATE stamps SET reserved_job_id=NULL WHERE reserved_job_id=?", (job_id,)).rowcount
+            if sds is None:
+                return c.execute("UPDATE stamps SET reserved_job_id=NULL WHERE reserved_job_id=?", (job_id,)).rowcount
+            return sum(c.execute("UPDATE stamps SET reserved_job_id=NULL WHERE reserved_job_id=? AND sd=?", (job_id, sd)).rowcount
+                       for sd in sds)
+
+    def reserved_for(self, job_id):
+        """Stamps the job holds that can still be used (a stamp marked spoiled or used meanwhile no longer counts)."""
+        with self._c() as c:
+            return {r[0] for r in c.execute("SELECT sd FROM stamps WHERE reserved_job_id=? AND status='available'", (job_id,))}
