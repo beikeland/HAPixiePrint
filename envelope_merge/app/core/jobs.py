@@ -20,11 +20,13 @@ STATUSES = ("draft", "ready", "printing", "awaiting_approval", "completed", "can
 TRANSITIONS = {
     "draft": {"ready", "cancelled"},
     "ready": {"printing", "cancelled", "failed"},
-    "printing": {"awaiting_approval", "cancelled", "failed"},
-    "awaiting_approval": {"completed", "cancelled", "failed"},
+    "printing": {"awaiting_approval", "ready", "cancelled", "failed"},          # back to ready when nothing got printed
+    "awaiting_approval": {"completed", "printing", "cancelled", "failed"},      # printing again = reprint or print the rest
     "completed": set(), "cancelled": set(), "failed": set(),
 }
 RECIPIENT_STATUSES = ("pending", "rendered", "printed", "approved", "skipped")
+PRINTABLE = ("pending", "rendered", "printed")      # printed ones can be printed again (a spoiled envelope is simply reprinted)
+OUTSTANDING = ("pending", "rendered", "printed")    # recipients that still keep a job from completing
 EDITABLE_RECIPIENT = ("name_lines", "address_lines", "country", "weight_g", "notes", "status")
 EXTRA_KEYS = ("source", "base", "review", "n")     # row fields people.remember() and the review table still need
 
@@ -139,7 +141,7 @@ class Jobs:
             if "cancelled" not in TRANSITIONS[cur]:
                 raise JobError(f"A {cur} job cannot become cancelled")
             c.execute("UPDATE jobs SET status='cancelled', updated=? WHERE id=?", (time.time(), job_id))
-            c.execute("UPDATE job_recipients SET stamp_sd=NULL WHERE job_id=?", (job_id,))
+            c.execute("UPDATE job_recipients SET stamp_sd=NULL WHERE job_id=? AND status!='approved'", (job_id,))
         return self.get(job_id)
 
     def mark_ready(self, job_id, assignments):
@@ -151,4 +153,99 @@ class Jobs:
             c.executemany("UPDATE job_recipients SET stamp_sd=? WHERE job_id=? AND seq=?",
                           [(sd, job_id, seq) for seq, sd in assignments.items()])
             c.execute("UPDATE jobs SET status='ready', updated=? WHERE id=?", (time.time(), job_id))
+        return self.get(job_id)
+
+    # -- print and approve ------------------------------------------------------------------
+    @staticmethod
+    def _bounds(rng):
+        if rng is None:
+            return None
+        try:
+            lo, hi = int(rng[0]), int(rng[1])
+        except (TypeError, ValueError, IndexError):
+            raise JobError("range must be [first, last] recipient numbers")
+        if lo > hi:
+            raise JobError("range must be [first, last] with first <= last")
+        return lo, hi
+
+    def begin_print(self, job_id, seqs=None, rng=None):
+        """Pick the recipients to print and put the job in 'printing' (only one print at a time per job).
+        seqs: exact recipients (each must be printable); range: [first, last] recipient numbers, silently passing over
+        skipped and approved ones; neither: every recipient not yet printed. -> {'seqs': [...], 'stamps': {seq: sd}}."""
+        bounds = self._bounds(rng)
+        with self._c() as c:
+            status = self._require(c, job_id)["status"]
+            if status not in ("ready", "awaiting_approval"):
+                raise JobError(f"A {status} job cannot be printed")
+            recs = {r["seq"]: dict(r) for r in c.execute(
+                "SELECT seq, status, stamp_sd FROM job_recipients WHERE job_id=?", (job_id,))}
+            if seqs is None and bounds is None:
+                chosen = {s for s, r in recs.items() if r["status"] == "pending"}
+            else:
+                chosen = set()
+                for s in seqs or []:
+                    if s not in recs:
+                        raise KeyError((job_id, s))
+                    if recs[s]["status"] not in PRINTABLE:
+                        raise JobError(f"Recipient {s} is {recs[s]['status']} and cannot be printed")
+                    chosen.add(s)
+                if bounds:
+                    chosen |= {s for s, r in recs.items() if bounds[0] <= s <= bounds[1] and r["status"] in PRINTABLE}
+            if not chosen:
+                raise JobError("Nothing to print")
+            if any(not recs[s]["stamp_sd"] for s in chosen):
+                raise JobError("Some recipients have no reserved stamp")
+            cur = c.execute("UPDATE jobs SET status='printing', updated=? WHERE id=? AND status IN ('ready','awaiting_approval')",
+                            (time.time(), job_id))
+            if cur.rowcount != 1:
+                raise JobError("This job is already printing")
+            return {"seqs": sorted(chosen), "stamps": {s: recs[s]["stamp_sd"] for s in sorted(chosen)}}
+
+    def end_print(self, job_id, printed=()):
+        """Record the outcome: the recipients the printer accepted become 'printed'. The job goes to awaiting_approval if
+        anything has been printed so far, otherwise back to ready."""
+        with self._c() as c:
+            if printed:
+                c.executemany("UPDATE job_recipients SET status='printed' WHERE job_id=? AND seq=? AND status IN ('pending','rendered','printed')",
+                              [(job_id, s) for s in printed])
+            any_printed = c.execute("SELECT COUNT(*) FROM job_recipients WHERE job_id=? AND status IN ('printed','approved')",
+                                    (job_id,)).fetchone()[0]
+            c.execute("UPDATE jobs SET status=?, updated=? WHERE id=? AND status='printing'",
+                      ("awaiting_approval" if any_printed else "ready", time.time(), job_id))
+        return self.get(job_id)
+
+    def to_approve(self, job_id, seqs=None, rng=None, everything=False):
+        """Printed recipients the operator confirms. seqs must all be printed; a range passes over the others.
+        -> the recipient dicts (as in get())."""
+        bounds = self._bounds(rng)
+        job = self.get(job_id)
+        if job["status"] != "awaiting_approval":
+            raise JobError(f"Only a job awaiting approval can be approved (this one is {job['status']})")
+        recs = {r["seq"]: r for r in job["recipients"]}
+        chosen = set()
+        if everything:
+            chosen |= {s for s, r in recs.items() if r["status"] == "printed"}
+        for s in seqs or []:
+            if s not in recs:
+                raise KeyError((job_id, s))
+            if recs[s]["status"] == "approved":
+                continue
+            if recs[s]["status"] != "printed":
+                raise JobError(f"Recipient {s} is {recs[s]['status']}, not printed")
+            chosen.add(s)
+        if bounds:
+            chosen |= {s for s, r in recs.items() if bounds[0] <= s <= bounds[1] and r["status"] == "printed"}
+        if not chosen:
+            raise JobError("No printed recipients to approve")
+        return [recs[s] for s in sorted(chosen)]
+
+    def mark_approved(self, job_id, seqs):
+        """Recipients -> approved; the job completes once none is left outstanding."""
+        with self._c() as c:
+            c.executemany("UPDATE job_recipients SET status='approved' WHERE job_id=? AND seq=? AND status='printed'",
+                          [(job_id, s) for s in seqs])
+            left = c.execute("SELECT COUNT(*) FROM job_recipients WHERE job_id=? AND status IN ('pending','rendered','printed')",
+                             (job_id,)).fetchone()[0]
+            c.execute("UPDATE jobs SET status=?, updated=? WHERE id=? AND status='awaiting_approval'",
+                      ("awaiting_approval" if left else "completed", time.time(), job_id))
         return self.get(job_id)
