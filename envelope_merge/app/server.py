@@ -30,7 +30,7 @@ LEDGER = Ledger(DATA / "ledger.db")
 PEOPLE = People(DATA / "people.db")
 JOBS = Jobs(DATA / "jobs.db")
 S = {"raw": "", "rows": [], "parser": "missing"}
-app.include_router(jobs_router.make_router(JOBS, lambda: S["rows"]))
+app.include_router(jobs_router.make_router(JOBS, LEDGER, lambda: S["rows"]))
 
 
 
