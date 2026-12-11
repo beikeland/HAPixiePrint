@@ -1,15 +1,18 @@
 """Persistent stamp ledger (SQLite). Stamps arrive in batches (one upload = one purchase); the country a design is
 for is decided per batch, because the same artwork may be bought for different countries on different occasions."""
+import json
 import sqlite3
 import time
 from datetime import date, timedelta
+
+from . import matrix
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS arts(id INTEGER PRIMARY KEY, hash TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, label TEXT, filename TEXT, uploaded REAL);
 CREATE TABLE IF NOT EXISTS stamps(sd TEXT PRIMARY KEY, batch_id INTEGER, art_id INTEGER, weight INTEGER, validity TEXT,
   status TEXT DEFAULT 'available', used_for TEXT, used_at REAL, png BLOB, w INTEGER, h INTEGER, added REAL,
-  reserved_job_id INTEGER);
+  reserved_job_id INTEGER, dm_bytes BLOB, dm_info TEXT);
 CREATE TABLE IF NOT EXISTS pairs(country TEXT, batch_id INTEGER, art_id INTEGER, PRIMARY KEY(country, batch_id, art_id));
 """
 STATUSES = ("available", "used", "spoiled")
@@ -27,6 +30,22 @@ def _pick(avail, pairs, taken, country, need, auto):
         if s["sd"] not in taken and s["weight"] >= need and (auto or (s["batch_id"], s["art_id"]) in pairs.get(country, ())):
             return s
     return None
+
+
+def _dm_pack(rec):
+    """Matrix record -> (payload bytes, JSON of the rest); '{}' marks a stamp examined without finding one."""
+    if not rec:
+        return None, "{}"
+    return rec["bytes"], json.dumps({k: v for k, v in rec.items() if k != "bytes"})
+
+
+def _dm_unpack(blob, info):
+    if blob is None:
+        return None
+    d = json.loads(info or "{}")
+    d["bytes"] = bytes(blob)
+    d["vector"] = all(k in d for k in ("version", "k", "flip", "rect"))
+    return d
 
 
 def member_key(lines, country):
@@ -49,6 +68,9 @@ class Ledger:
                 c.execute("ALTER TABLE stamps ADD COLUMN batch_id INTEGER")
             if "reserved_job_id" not in cols:
                 c.execute("ALTER TABLE stamps ADD COLUMN reserved_job_id INTEGER")
+            for col, kind in (("dm_bytes", "BLOB"), ("dm_info", "TEXT")):
+                if col not in cols:
+                    c.execute(f"ALTER TABLE stamps ADD COLUMN {col} {kind}")
             c.execute("CREATE INDEX IF NOT EXISTS stamps_reserved ON stamps(reserved_job_id)")
             if c.execute("SELECT COUNT(*) FROM stamps WHERE batch_id IS NULL").fetchone()[0]:
                 c.execute("INSERT OR IGNORE INTO batches(id, label, filename, uploaded) VALUES (1, 'Earlier uploads', '', ?)", (time.time(),))
@@ -79,8 +101,9 @@ class Ledger:
                     batch_id = c.execute("INSERT INTO batches(label, filename, uploaded) VALUES (?,?,?)", (label, filename, time.time())).lastrowid
                 c.execute("INSERT OR IGNORE INTO arts(hash) VALUES (?)", (s["art"],))
                 art_id = c.execute("SELECT id FROM arts WHERE hash=?", (s["art"],)).fetchone()[0]
-                c.execute("INSERT INTO stamps(sd, batch_id, art_id, weight, validity, png, w, h, added) VALUES (?,?,?,?,?,?,?,?,?)",
-                          (s["sd"], batch_id, art_id, s.get("weight"), s.get("validity"), s["png"], s["w"], s["h"], time.time()))
+                blob, info = _dm_pack(s["dm"]) if "dm" in s else (None, None)     # no 'dm' key: not examined yet
+                c.execute("INSERT INTO stamps(sd, batch_id, art_id, weight, validity, png, w, h, added, dm_bytes, dm_info) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                          (s["sd"], batch_id, art_id, s.get("weight"), s.get("validity"), s["png"], s["w"], s["h"], time.time(), blob, info))
                 new += 1
         return new, seen, batch_id
 
@@ -122,9 +145,24 @@ class Ledger:
             return r[0] if r else None
 
     def get(self, sd):
+        """The stamp for rendering: crop, size, and 'dm' (its Data Matrix record, or None). Stamps stored before matrices were
+        kept are examined here once, from their stored crop."""
         with self._c() as c:
-            r = c.execute("SELECT sd, batch_id, art_id, COALESCE(weight, 20) AS weight, png, w, h, validity FROM stamps WHERE sd=?", (sd,)).fetchone()
-            return dict(r) if r else None
+            r = c.execute("SELECT sd, batch_id, art_id, COALESCE(weight, 20) AS weight, png, w, h, validity, dm_bytes, dm_info "
+                          "FROM stamps WHERE sd=?", (sd,)).fetchone()
+            if not r:
+                return None
+            d = dict(r)
+            blob, info = d.pop("dm_bytes"), d.pop("dm_info")
+            if info is None:
+                try:
+                    rec = matrix.from_png(d["png"])
+                except Exception:                            # noqa: BLE001
+                    rec = None
+                blob, info = _dm_pack(rec)
+                c.execute("UPDATE stamps SET dm_bytes=?, dm_info=? WHERE sd=?", (blob, info, sd))
+            d["dm"] = _dm_unpack(blob, info)
+            return d
 
     def expiring(self, days=60):
         limit = (date.today() + timedelta(days=days)).isoformat()
