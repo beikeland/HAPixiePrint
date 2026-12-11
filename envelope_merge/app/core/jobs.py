@@ -24,7 +24,7 @@ TRANSITIONS = {
     "awaiting_approval": {"completed", "printing", "cancelled", "failed"},      # printing again = reprint or print the rest
     "completed": set(), "cancelled": set(), "failed": set(),
 }
-RECIPIENT_STATUSES = ("pending", "rendered", "printed", "approved", "skipped")
+RECIPIENT_STATUSES = ("pending", "rendered", "printed", "approved", "skipped", "rejected")
 PRINTABLE = ("pending", "rendered", "printed")      # printed ones can be printed again (a spoiled envelope is simply reprinted)
 OUTSTANDING = ("pending", "rendered", "printed")    # recipients that still keep a job from completing
 EDITABLE_RECIPIENT = ("name_lines", "address_lines", "country", "weight_g", "notes", "status")
@@ -141,7 +141,7 @@ class Jobs:
             if "cancelled" not in TRANSITIONS[cur]:
                 raise JobError(f"A {cur} job cannot become cancelled")
             c.execute("UPDATE jobs SET status='cancelled', updated=? WHERE id=?", (time.time(), job_id))
-            c.execute("UPDATE job_recipients SET stamp_sd=NULL WHERE job_id=? AND status!='approved'", (job_id,))
+            c.execute("UPDATE job_recipients SET stamp_sd=NULL WHERE job_id=? AND status NOT IN ('approved','rejected')", (job_id,))
         return self.get(job_id)
 
     def mark_ready(self, job_id, assignments):
@@ -248,4 +248,46 @@ class Jobs:
                              (job_id,)).fetchone()[0]
             c.execute("UPDATE jobs SET status=?, updated=? WHERE id=? AND status='awaiting_approval'",
                       ("awaiting_approval" if left else "completed", time.time(), job_id))
+        return self.get(job_id)
+
+    # -- reject -----------------------------------------------------------------------------
+    def to_reject(self, job_id, seqs=None, rng=None):
+        """Recipients dropped part-way (envelope destroyed or no longer wanted). Allowed while the job is ready or awaiting
+        approval, for recipients not yet approved. seqs must all qualify; a range passes over the others.
+        -> the recipient dicts (as in get())."""
+        bounds = self._bounds(rng)
+        job = self.get(job_id)
+        if job["status"] not in ("ready", "awaiting_approval"):
+            raise JobError(f"Recipients can only be rejected while a job is ready or awaiting approval (this one is {job['status']})")
+        recs = {r["seq"]: r for r in job["recipients"]}
+        chosen = set()
+        for s in seqs or []:
+            if s not in recs:
+                raise KeyError((job_id, s))
+            if recs[s]["status"] not in OUTSTANDING:
+                raise JobError(f"Recipient {s} is {recs[s]['status']} and cannot be rejected")
+            chosen.add(s)
+        if bounds:
+            chosen |= {s for s, r in recs.items() if bounds[0] <= s <= bounds[1] and r["status"] in OUTSTANDING}
+        if not chosen:
+            raise JobError("No recipients to reject")
+        return [recs[s] for s in sorted(chosen)]
+
+    def mark_rejected(self, job_id, seqs, reason=""):
+        """Recipients -> rejected. One that was printed keeps its stamp id as a record of what is on the destroyed envelope;
+        one never printed forgets its stamp. When nobody is outstanding any more the job completes (something was approved)
+        or is cancelled (nothing was)."""
+        with self._c() as c:
+            for s in seqs:
+                c.execute("UPDATE job_recipients SET stamp_sd=CASE WHEN status='printed' THEN stamp_sd ELSE NULL END, status='rejected', "
+                          "notes=CASE WHEN ?='' THEN notes ELSE ? END WHERE job_id=? AND seq=? AND status IN ('pending','rendered','printed')",
+                          (reason, reason, job_id, s))
+            left = c.execute("SELECT COUNT(*) FROM job_recipients WHERE job_id=? AND status IN ('pending','rendered','printed')",
+                             (job_id,)).fetchone()[0]
+            if not left:
+                approved = c.execute("SELECT COUNT(*) FROM job_recipients WHERE job_id=? AND status='approved'", (job_id,)).fetchone()[0]
+                c.execute("UPDATE jobs SET status=?, updated=? WHERE id=? AND status IN ('ready','awaiting_approval')",
+                          ("completed" if approved else "cancelled", time.time(), job_id))
+            else:
+                c.execute("UPDATE jobs SET updated=? WHERE id=?", (time.time(), job_id))
         return self.get(job_id)
