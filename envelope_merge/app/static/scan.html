@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scan envelopes</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1d2330;--mut:#667085;--line:#d9dde4;--acc:#2f6fed;--ok:#1a7f4b;--warn:#b54708;--bad:#c0392b}
+@media (prefers-color-scheme:dark){:root{--bg:#14171d;--card:#1d222b;--fg:#e8ebf0;--mut:#9aa3b2;--line:#323a47;--acc:#6c9cff;--ok:#4cc38a;--warn:#f0a050;--bad:#ff7b6b}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
+main{max-width:560px;margin:auto;padding:12px}
+h1{font-size:17px;margin:4px 0 10px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px}
+input,select,button{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px 10px}
+button{cursor:pointer}button.primary{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row>*{flex:1 1 auto}
+video{width:100%;max-height:50vh;background:#000;border-radius:8px;display:none}
+#res{border-radius:8px;padding:12px;font-weight:600;display:none}
+#res small{display:block;font-weight:400;margin-top:2px}
+#res.match{background:rgba(26,127,75,.16);color:var(--ok)}#res.mismatch{background:rgba(192,57,43,.16);color:var(--bad)}#res.unknown{background:rgba(181,71,8,.16);color:var(--warn)}
+#msg{color:var(--mut);margin:8px 0}#msg.err{color:var(--bad)}
+.mut{color:var(--mut)}ul{margin:6px 0 0;padding-left:18px}
+</style>
+</head>
+<body>
+<main>
+<h1>Scan envelopes</h1>
+<section>
+  <div class="row">
+    <input id="job" type="number" min="1" placeholder="Job number" style="max-width:120px">
+    <select id="who"><option value="">Any recipient (look up)</option></select>
+  </div>
+  <p id="prog" class="mut" style="margin:8px 0 0"></p>
+</section>
+<section>
+  <video id="v" playsinline muted></video>
+  <div id="msg"></div>
+  <div class="row">
+    <button id="start" class="primary">Start camera</button>
+    <button id="stop" hidden>Stop</button>
+    <label class="row" style="flex:1 1 auto"><span class="mut">or a photo</span><input id="file" type="file" accept="image/*" capture="environment"></label>
+  </div>
+</section>
+<div id="res"></div>
+<section id="waitbox" hidden><b>Still to scan</b><ul id="wait"></ul></section>
+</main>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const params = new URLSearchParams(location.search);
+let zx = null, stream = null, gen = 0, busy = false, last = "", lastAt = 0;
+
+const say = (t, err) => { $("#msg").textContent = t || ""; $("#msg").className = err ? "err" : ""; };
+const b64 = bytes => { let s = ""; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192)); return btoa(s); };
+const jobId = () => parseInt($("#job").value, 10) || 0;
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) { let m = r.statusText; try { const j = await r.json(); m = typeof j.detail === "string" ? j.detail : m; } catch {} throw new Error(m); }
+  return r.json();
+}
+
+async function loadZX() {
+  if (!zx) {
+    await new Promise((ok, no) => { const s = document.createElement("script"); s.src = "vendor/zxing-reader.js"; s.onload = ok; s.onerror = () => no(new Error("Could not load the decoder")); document.head.append(s); });
+    ZXingWASM.prepareZXingModule({ overrides: { locateFile: (p, prefix) => p.endsWith(".wasm") ? "vendor/zxing_reader.wasm" : prefix + p }, fireImmediately: true });
+    zx = ZXingWASM;
+  }
+  return zx;
+}
+
+function showProgress(v) {
+  $("#prog").textContent = `${v.verified.length} of ${v.total} verified`;
+  $("#waitbox").hidden = !v.waiting.length;
+  $("#wait").replaceChildren(...v.waiting.map(seq => { const li = document.createElement("li"); li.textContent = names[seq] || `Recipient ${seq}`; return li; }));
+}
+
+const names = {};
+async function loadJob() {
+  const id = jobId(); if (!id) return;
+  try {
+    const job = await api(`api/jobs/${id}`);
+    const who = $("#who"); who.length = 1;
+    for (const r of job.recipients) {
+      names[r.seq] = r.name_lines[0] || `Recipient ${r.seq}`;
+      if (["printed", "approved"].includes(r.status)) who.add(new Option(`${r.seq + 1}. ${names[r.seq]}`, r.seq));
+    }
+    showProgress(await api(`api/jobs/${id}/verification`));
+    say("");
+  } catch (e) { say(e.message, true); }
+}
+
+async function submit(bytes, text) {
+  const id = jobId();
+  if (!id) { say("Enter the job number first.", true); return; }
+  const body = { payload_b64: b64(bytes), text };
+  if ($("#who").value !== "") body.seq = parseInt($("#who").value, 10);
+  const res = $("#res");
+  try {
+    const out = await api(`api/jobs/${id}/verify`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const label = { match: "Match", mismatch: "Wrong stamp", unknown: "Unknown stamp" }[out.result];
+    const who = out.name ? `${out.seq + 1}. ${out.name}` : "";
+    const extra = out.reason || (out.result === "unknown" ? (out.known_stamp ? "A stamp of the ledger, but not of this job." : "Not a stamp this job knows.") : out.first_scan === false ? "Already verified before." : "");
+    const found = out.found ? ` Belongs to ${out.found.seq + 1}. ${out.found.name}.` : "";
+    res.className = out.result; res.style.display = "block";
+    res.replaceChildren(label + (who ? `: ${who}` : ""), Object.assign(document.createElement("small"), { textContent: (extra + found).trim() }));
+    showProgress(out.verification);
+    return out.result;
+  } catch (e) { res.className = "unknown"; res.style.display = "block"; res.textContent = e.message; }
+}
+
+function stop() {
+  gen++;
+  stream?.getTracks().forEach(t => t.stop()); stream = null;
+  $("#v").style.display = "none"; $("#v").srcObject = null;
+  $("#stop").hidden = true; $("#start").hidden = false;
+}
+
+async function start() {
+  if (!jobId()) { say("Enter the job number first.", true); return; }
+  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) { say("The camera needs a secure (HTTPS) page. Use a photo instead.", true); return; }
+  const my = ++gen;
+  try {
+    say("Starting camera…");
+    await loadZX();
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    if (my !== gen) { stream.getTracks().forEach(t => t.stop()); return; }
+    const v = $("#v"); v.srcObject = stream; await v.play(); v.style.display = "block";
+    $("#start").hidden = true; $("#stop").hidden = false; say("Point at the Data Matrix");
+    const cv = document.createElement("canvas");
+    while (my === gen) {
+      if (document.hidden || busy || v.videoWidth < 2) { await sleep(150); continue; }
+      const scale = Math.max(1, Math.max(v.videoWidth, v.videoHeight) / 960);
+      cv.width = Math.round(v.videoWidth / scale); cv.height = Math.round(v.videoHeight / scale);
+      const ctx = cv.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(v, 0, 0, cv.width, cv.height);
+      const found = await zx.readBarcodes(ctx.getImageData(0, 0, cv.width, cv.height), { formats: ["DataMatrix"], tryHarder: false, tryRotate: true, tryInvert: true, tryDownscale: true, maxNumberOfSymbols: 1 });
+      const hit = found.find(r => r.isValid && !r.error);
+      if (my !== gen) return;
+      if (hit) await handle(hit);
+      await sleep(60);
+    }
+  } catch (e) { if (my === gen) { stop(); say(e.name === "NotAllowedError" ? "Camera permission is off. Use a photo instead." : (e.message || "The camera did not start."), true); } }
+}
+
+async function handle(hit) {
+  const key = b64(hit.bytes);
+  if (key === last && Date.now() - lastAt < 4000) { lastAt = Date.now(); return; }      // the same envelope still in view
+  busy = true; last = key; lastAt = Date.now();
+  try { await submit(hit.bytes, hit.text); } finally { busy = false; }
+}
+
+async function fromPhoto(file) {
+  if (!file) return;
+  try {
+    say("Reading…"); await loadZX();
+    const bmp = await createImageBitmap(file);
+    const scale = Math.max(1, Math.max(bmp.width, bmp.height) / 1800);
+    const cv = document.createElement("canvas"); cv.width = Math.round(bmp.width / scale); cv.height = Math.round(bmp.height / scale);
+    const ctx = cv.getContext("2d", { willReadFrequently: true }); ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
+    const found = await zx.readBarcodes(ctx.getImageData(0, 0, cv.width, cv.height), { formats: ["DataMatrix"], tryHarder: true, tryRotate: true, tryInvert: true, tryDenoise: true, tryDownscale: true, maxNumberOfSymbols: 1 });
+    const hit = found.find(r => r.isValid && !r.error);
+    if (!hit) { say("No Data Matrix found in that photo.", true); return; }
+    say(""); await submit(hit.bytes, hit.text);
+  } catch (e) { say(e.message || "Could not read that photo.", true); }
+  $("#file").value = "";
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+$("#job").addEventListener("change", () => { stop(); loadJob(); });
+$("#start").onclick = start; $("#stop").onclick = stop;
+$("#who").onchange = () => { last = ""; };
+$("#file").onchange = e => fromPhoto(e.target.files[0]);
+if (params.get("job")) { $("#job").value = params.get("job"); loadJob(); }
+</script>
+</body>
+</html>
