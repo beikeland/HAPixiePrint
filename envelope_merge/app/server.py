@@ -14,7 +14,7 @@ from core.people import People, resolve as merge_resolve
 from core.store import JsonList, safe_name
 from core.stampcrop import read_stamps
 from core.testpattern import c6_test_pdf
-from routers import job_print as job_print_router, jobs as jobs_router
+from routers import job_print as job_print_router, job_scan as job_scan_router, jobs as jobs_router
 
 CONFIG = Path(os.environ.get("CONFIG_DIR", "/config"))
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
@@ -43,6 +43,7 @@ def _job_print_config(job, body):
 
 
 app.include_router(job_print_router.make_router(JOBS, LEDGER, PEOPLE, _job_print_config))
+app.include_router(job_scan_router.make_router(JOBS, LEDGER))
 
 
 
