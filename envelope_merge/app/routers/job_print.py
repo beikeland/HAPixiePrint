@@ -1,5 +1,5 @@
-"""/api/jobs/{id}/print and /approve: print a job's envelopes (all, a selection or a range, again if one came out
-wrong), then let the operator confirm which ones are good; only then are their stamps spent."""
+"""/api/jobs/{id}/print, /approve and /reject: print a job's envelopes (all, a selection or a range, again if one came out
+wrong), then let the operator confirm which ones are good (only then are their stamps spent) or reject the ones dropped."""
 from fastapi import APIRouter, HTTPException
 
 from core import ipp, printing
@@ -70,5 +70,23 @@ def make_router(jobs: Jobs, ledger: Ledger, people: People, print_config) -> API
             if "source" in r["extra"]:
                 people.remember(r["lines"][0], r["country"], r["extra"].get("source", ""), r["extra"].get("base"), r["lines"])
         return guarded(jobs.mark_approved, job_id, [r["seq"] for r in recs])
+
+    @router.post("/{job_id}/reject")
+    def reject(job_id: int, body: dict = None):
+        """body: {seqs?: [...], range?: [first, last], stamp?: "release" | "spoiled", reason?: str}. For envelopes dropped part-way
+        and destroyed. Their stamps go back to the pool (release, the default), or are marked spoiled for good when the printed
+        envelope might still be mailed. A stamp that was never printed is simply released either way."""
+        body = body or {}
+        if not (body.get("seqs") or body.get("range")):
+            raise HTTPException(400, "Say which recipients to reject: seqs or range")
+        if body.get("stamp", "release") not in ("release", "spoiled"):
+            raise HTTPException(400, "stamp must be 'release' or 'spoiled'")
+        recs = guarded(jobs.to_reject, job_id, body.get("seqs"), body.get("range"))
+        if body.get("stamp") == "spoiled":
+            for r in recs:
+                if r["status"] == "printed" and r["stamp_sd"]:
+                    ledger.set_status(r["stamp_sd"], "spoiled")
+        ledger.release(job_id, [r["stamp_sd"] for r in recs if r["stamp_sd"]])
+        return guarded(jobs.mark_rejected, job_id, [r["seq"] for r in recs], str(body.get("reason") or "")[:200])
 
     return router
