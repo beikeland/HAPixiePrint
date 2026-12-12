@@ -3,8 +3,9 @@ wrong), then let the operator confirm which ones are good (only then are their s
 from fastapi import APIRouter, HTTPException
 
 from core import ipp, printing
+from core.approval import approve_recipients
 from core.jobs import JobError, Jobs
-from core.ledger import Ledger, StampError, member_key
+from core.ledger import Ledger, StampError
 from core.people import People
 
 
@@ -60,16 +61,7 @@ def make_router(jobs: Jobs, ledger: Ledger, people: People, print_config) -> API
         if not (body.get("all") or body.get("seqs") or body.get("range")):
             raise HTTPException(400, "Say which recipients to approve: seqs, range, or all: true")
         recs = guarded(jobs.to_approve, job_id, body.get("seqs"), body.get("range"), bool(body.get("all")))
-        job = jobs.get(job_id)
-        sds = [r["stamp_sd"] for r in recs]
-        if job["mark_on_approve"]:
-            ledger.commit([(r["stamp_sd"], member_key(r["lines"], r["country"])) for r in recs])
-        else:
-            ledger.release(job_id, sds)
-        for r in recs:
-            if "source" in r["extra"]:
-                people.remember(r["lines"][0], r["country"], r["extra"].get("source", ""), r["extra"].get("base"), r["lines"])
-        return guarded(jobs.mark_approved, job_id, [r["seq"] for r in recs])
+        return guarded(approve_recipients, jobs, ledger, people, job_id, recs)
 
     @router.post("/{job_id}/reject")
     def reject(job_id: int, body: dict = None):
