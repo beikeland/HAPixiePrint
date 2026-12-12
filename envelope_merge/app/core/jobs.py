@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS jobs(
   weight_g INTEGER DEFAULT 20, mark_on_approve INTEGER DEFAULT 1, created REAL, updated REAL);
 CREATE TABLE IF NOT EXISTS job_recipients(
   job_id INTEGER, seq INTEGER, person_id INTEGER, name_lines TEXT, address_lines TEXT, country TEXT,
-  stamp_sd TEXT, weight_g INTEGER, status TEXT, notes TEXT, extra TEXT,
+  stamp_sd TEXT, weight_g INTEGER, status TEXT, notes TEXT, extra TEXT, verified_at REAL,
   PRIMARY KEY(job_id, seq));
 """
 
@@ -27,6 +27,7 @@ TRANSITIONS = {
 RECIPIENT_STATUSES = ("pending", "rendered", "printed", "approved", "skipped", "rejected")
 PRINTABLE = ("pending", "rendered", "printed")      # printed ones can be printed again (a spoiled envelope is simply reprinted)
 OUTSTANDING = ("pending", "rendered", "printed")    # recipients that still keep a job from completing
+VERIFIABLE = ("printed", "approved")            # recipients whose envelope exists, so a scan of it can be recorded
 EDITABLE_RECIPIENT = ("name_lines", "address_lines", "country", "weight_g", "notes", "status")
 EXTRA_KEYS = ("source", "base", "review", "n")     # row fields people.remember() and the review table still need
 
@@ -40,6 +41,8 @@ class Jobs:
         self.path = str(path)
         with self._c() as c:
             c.executescript(SCHEMA)
+            if "verified_at" not in [r[1] for r in c.execute("PRAGMA table_info(job_recipients)")]:     # jobs from before scan verification
+                c.execute("ALTER TABLE job_recipients ADD COLUMN verified_at REAL")
 
     def _c(self):
         c = sqlite3.connect(self.path, timeout=10)
@@ -291,3 +294,21 @@ class Jobs:
             else:
                 c.execute("UPDATE jobs SET updated=? WHERE id=?", (time.time(), job_id))
         return self.get(job_id)
+
+    # -- scan verification --------------------------------------------------------------------
+    def mark_verified(self, job_id, seq):
+        """Record that the printed envelope of this recipient was scanned and carries the right stamp. Only the first scan
+        sets the time. -> True if this scan is the first one."""
+        with self._c() as c:
+            cur = c.execute("UPDATE job_recipients SET verified_at=? WHERE job_id=? AND seq=? AND verified_at IS NULL",
+                            (time.time(), job_id, seq))
+            return cur.rowcount == 1
+
+    def verification(self, job_id):
+        """Who has been verified: {verified: [{seq, name, verified_at}], waiting: [seq], total} over the recipients that were
+        printed (and not rejected), i.e. the envelopes that exist."""
+        job = self.get(job_id)
+        live = [r for r in job["recipients"] if r["status"] in VERIFIABLE]
+        return {"verified": [{"seq": r["seq"], "name": r["name_lines"][0] if r["name_lines"] else "", "verified_at": r["verified_at"]}
+                             for r in live if r["verified_at"]],
+                "waiting": [r["seq"] for r in live if not r["verified_at"]], "total": len(live)}
