@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Print</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1d2330;--mut:#667085;--line:#d9dde4;--acc:#2f6fed;--ok:#1a7f4b;--warn:#b54708;--bad:#c0392b;--hl:#eaf1ff}
+@media (prefers-color-scheme:dark){:root{--bg:#14171d;--card:#1d222b;--fg:#e8ebf0;--mut:#9aa3b2;--line:#323a47;--acc:#6c9cff;--ok:#4cc38a;--warn:#f0a050;--bad:#ff7b6b;--hl:#22304d}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}
+header{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--card)}
+h1{font-size:17px;margin:0}h2{font-size:14px;margin:0 0 8px}
+#status{margin-left:auto;font-size:12px;color:var(--mut)}
+main{max-width:1000px;margin:auto;padding:12px 16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0}
+input,select,textarea,button,.btn{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:5px 8px}
+button,.btn{cursor:pointer}button.primary{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600;padding:8px 16px}
+button:disabled{opacity:.5;cursor:default}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:6px;border-top:1px solid var(--line);vertical-align:top}th{font-weight:600;color:var(--mut);font-size:12px}
+td textarea{width:100%;min-width:220px;resize:vertical}td input.cc{width:50px;text-transform:uppercase}td input.wt{width:62px}
+.hint,.chips{color:var(--mut);font-size:12px}.err{color:var(--bad)}.ok{color:var(--ok)}.warn{color:var(--warn)}
+#msg:empty{display:none}#msg{padding:8px 12px;border-radius:8px;margin-bottom:12px;background:var(--card);border:1px solid var(--line)}
+.chip{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;border:1px solid var(--line)}
+.chip.done{color:var(--ok);border-color:var(--ok)}.chip.printed{color:var(--acc);border-color:var(--acc)}.chip.bad{color:var(--bad);border-color:var(--bad)}
+video{width:100%;max-height:45vh;background:#000;border-radius:8px;display:none;margin-bottom:8px}
+#res{border-radius:8px;padding:10px 12px;font-weight:600;display:none;margin-top:8px}#res small{display:block;font-weight:400;margin-top:2px}
+#res.match{background:rgba(26,127,75,.16);color:var(--ok)}#res.mismatch{background:rgba(192,57,43,.16);color:var(--bad)}#res.unknown{background:rgba(181,71,8,.16);color:var(--warn)}
+#memlist{max-height:240px;overflow:auto;margin:6px 0}#memlist label{display:flex;gap:8px;padding:3px 0}
+.prog{height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin:6px 0}.prog i{display:block;height:100%;background:var(--ok)}
+.map{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media (max-width:800px){.map{grid-template-columns:1fr}}
+.cards,.boxes{display:flex;flex-wrap:wrap;gap:10px;align-content:flex-start}
+.card{width:150px;border:1px solid var(--line);border-radius:8px;padding:6px;background:var(--bg);cursor:grab;user-select:none}
+.card img{width:100%;display:block;border-radius:4px;background:#fff}.card.sel{outline:2px solid var(--acc)}.card small{display:block;color:var(--mut);margin-top:3px}
+.box{width:190px;min-height:96px;border:2px dashed var(--line);border-radius:8px;padding:8px;position:relative}
+.box.over{border-color:var(--acc);background:var(--hl)}.box.full{border-style:solid;border-color:var(--ok)}.box.short{border-style:solid;border-color:var(--bad)}
+.box b{font-size:15px}.box .nm{color:var(--mut);font-size:12px}
+.minis{display:flex;gap:4px;margin-top:6px;flex-wrap:wrap}.minis span{position:relative}.minis img{width:56px;border:1px solid var(--line);background:#fff}
+.minis button{position:absolute;right:-4px;top:-6px;border:0;background:var(--card);border-radius:50%;padding:0 4px;font-size:11px;color:var(--mut)}
+.batch{flex:1 1 100%;border:1px solid var(--line);border-radius:8px;padding:8px}.bhead{display:flex;gap:8px;align-items:center;margin-bottom:6px}.blabel{flex:1;font-weight:600;border-color:transparent;background:transparent}
+.bt{position:absolute;left:2px;bottom:2px;background:var(--card);padding:0 3px;border-radius:3px;font-size:10px}
+.need{color:var(--bad);font-size:12px}.diff{margin-top:6px;font:12px/1.4 ui-monospace,monospace}
+.dl{padding:1px 6px;border-radius:3px;margin-top:2px;white-space:pre-wrap}.dl.add{background:rgba(26,127,75,.16)}.dl.del{background:rgba(192,57,43,.16);text-decoration:line-through}.dl.mine{background:rgba(47,111,237,.16)}.dl.cf{color:var(--warn)}
+.dl button{font-size:11px;padding:0 6px;margin-right:4px}.dl button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+#pimg{width:100%;max-width:520px;border:1px solid var(--line);border-radius:6px;background:#fff}
+.pgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}.pgrid label{display:flex;flex-direction:column;font-size:12px;color:var(--mut)}.pgrid select,.pgrid input{width:100%}
+#menu{font-size:20px;padding:2px 10px;line-height:1}
+#drawer{position:fixed;left:0;top:0;bottom:0;width:380px;max-width:92vw;background:var(--card);border-right:1px solid var(--line);z-index:30;padding:14px;overflow:auto;transform:translateX(-100%);transition:transform .2s}
+#drawer.open{transform:none;box-shadow:0 0 24px rgba(0,0,0,.25)}
+#drawer .dhead{display:flex;gap:8px;align-items:center;margin-bottom:6px}#drawer .dhead b{flex:1}
+#scrim{position:fixed;inset:0;background:rgba(0,0,0,.3);z-index:20;display:none}#scrim.on{display:block}
+body.pinned #drawer{transform:none;box-shadow:none}body.pinned #scrim{display:none}body.pinned header,body.pinned main{margin-left:380px}
+.dsec{margin-top:14px;padding-top:10px;border-top:1px solid var(--line)}.dsec h2{display:flex;gap:8px;align-items:baseline}
+.drop{display:block;border:2px dashed var(--line);border-radius:8px;padding:12px;text-align:center;cursor:pointer;color:var(--mut)}.drop.over{border-color:var(--acc);background:var(--hl)}.drop b{display:block;color:var(--fg)}
+.titem{display:flex;gap:8px;align-items:center;padding:6px;border:1px solid var(--line);border-radius:8px;margin-top:6px}.titem.act{outline:2px solid var(--acc)}
+.titem img{width:96px;border:1px solid var(--line);border-radius:4px;background:#fff;cursor:pointer}.titem .meta{flex:1;font-size:12px;color:var(--mut);min-width:0}.titem .meta b{color:var(--fg);font-size:13px;display:block;overflow:hidden;text-overflow:ellipsis}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <button id="menu" title="Setup: printers, templates, profiles" aria-label="Setup">&#9776;</button>
+  <h1>Print</h1>
+  <select id="taskSel" aria-label="Task"></select>
+  <label class="hint">Profile <select id="profile"></select></label>
+  <span id="status"></span>
+</header>
+<div id="scrim"></div>
+<nav id="drawer">
+  <div class="dhead"><b>Setup</b><button id="pin" title="Keep this panel open next to the content">Pin</button></div>
+  <div class="hint">Everything here is shared by all tasks. A profile remembers printer, template and print settings for one task.</div>
+
+  <div class="dsec"><h2>Print setup <span class="hint" id="pstate"></span></h2>
+    <div class="row" style="margin-top:0"><select id="psel" style="flex:1" aria-label="Printer"></select><button id="pq">Query</button></div>
+    <div id="pinfo" class="hint"></div>
+    <div class="pgrid">
+      <label>Rotate<select id="rotate"><option value="90">90 (flap left)</option><option value="270">270</option><option value="0">0</option><option value="180">180</option></select></label>
+      <label>Safe margin (mm)<input id="safe" type="number" min="0" step="0.5" value="0"></label>
+      <label>Paper<select id="psize"></select></label>
+      <label>Type<select id="ptype"></select></label>
+      <label>Source<select id="psrc"></select></label>
+      <label>Scaling<select id="pscale"></select></label>
+      <label>Format<select id="pfmt"><option value="auto">auto</option><option value="pdf">PDF</option><option value="pwg">PWG raster</option><option value="jpeg">JPEG</option></select></label>
+      <label>Orientation<select id="port"><option value="3">portrait</option><option value="0">printer decides</option><option value="4">landscape</option><option value="5">reverse landscape</option><option value="6">reverse portrait</option></select></label>
+    </div>
+    <div class="row"><button id="psave">Save profile</button><button id="pdel">Delete profile</button></div>
+    <div class="row"><input id="pnewname" placeholder="new profile name" style="flex:1"><button id="psaveas">Save as new</button></div>
+    <div class="row"><button id="ptest">Print C6 test pattern</button></div>
+    <div id="pjob" class="row"></div>
+  </div>
+
+  <div class="dsec"><h2>Templates</h2><div id="tlist"></div>
+    <label class="drop" id="dTpl" style="margin-top:8px"><b>Add template SVG</b>drop or click<small id="tTpl"></small><input id="fTpl" type="file" accept=".svg" hidden></label></div>
+
+  <div class="dsec"><h2>Printers</h2><div id="plist"></div>
+    <div class="row"><input id="prname" placeholder="name" size="9"><input id="praddr" placeholder="epson5de1d1.lan" style="flex:1"><button id="pradd">Add</button></div></div>
+
+  <div class="dsec"><h2>People <span class="hint" id="pcount"></span></h2>
+    <div class="row" style="margin-top:0"><a href="api/people.csv" download>Export CSV</a></div>
+    <details><summary class="hint">Manage</summary><div id="peoplelist" style="max-height:220px;overflow:auto"></div></details></div>
+
+  <div class="dsec"><a href="classic">Classic page</a> <span class="hint">(the first single-purpose page)</span></div>
+</nav>
+<main>
+  <div id="msg"></div>
+  <div id="task"></div>
+</main>
+<script src="ui/scanner.js"></script>
+<script src="ui/shell.js"></script>
+<script src="ui/setup.js"></script>
+<script>App.boot();</script>
+</body>
+</html>
