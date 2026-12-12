@@ -1,16 +1,20 @@
 """/api/jobs/{id}/verify and /verification: check a scanned Data Matrix against the stamp reserved for a recipient (named
-recipient, or looked up across the job) and record which envelopes have been verified."""
+recipient, or looked up across the job) and record which envelopes have been verified. Also serves the scan page (/scan)
+and the zxing-wasm files it needs (/vendor, put there by the Dockerfile)."""
 import base64
 import binascii
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 
 from core.jobs import VERIFIABLE, Jobs
 from core.ledger import Ledger
 
 
 def make_router(jobs: Jobs, ledger: Ledger) -> APIRouter:
-    router = APIRouter(prefix="/api/jobs")
+    router = APIRouter()
+    static = Path(__file__).resolve().parent.parent / "static"
 
     def payload_of(body):
         """-> (bytes, text or None) of the scanned symbol. payload_b64 is the exact byte content (zxing's `bytes`); text alone is
@@ -35,7 +39,7 @@ def make_router(jobs: Jobs, ledger: Ledger) -> APIRouter:
     def name_of(r):
         return r["name_lines"][0] if r["name_lines"] else ""
 
-    @router.post("/{job_id}/verify")
+    @router.post("/api/jobs/{job_id}/verify")
     def verify(job_id: int, body: dict):
         """body: {payload_b64 | text, seq?}. With seq the scan must be the stamp reserved for that recipient; without, the
         recipient is found from the payload. -> {result: match | mismatch | unknown, seq?, name?, reason?, first_scan?, verification}.
@@ -89,11 +93,22 @@ def make_router(jobs: Jobs, ledger: Ledger) -> APIRouter:
         first = jobs.mark_verified(job_id, hit["seq"])
         return out("match", hit, first_scan=first)
 
-    @router.get("/{job_id}/verification")
+    @router.get("/api/jobs/{job_id}/verification")
     def verification(job_id: int):
         try:
             return jobs.verification(job_id)
         except KeyError:
             raise HTTPException(404, "No such job")
+
+    @router.get("/scan")
+    def scan_page():
+        return FileResponse(static / "scan.html")
+
+    @router.get("/vendor/{name}")
+    def vendor(name: str):
+        types = {"zxing-reader.js": "text/javascript", "zxing_reader.wasm": "application/wasm"}
+        if name not in types or not (static / "vendor" / name).is_file():
+            raise HTTPException(404, "Decoder file missing (it is added when the add-on image is built)")
+        return FileResponse(static / "vendor" / name, media_type=types[name])
 
     return router
