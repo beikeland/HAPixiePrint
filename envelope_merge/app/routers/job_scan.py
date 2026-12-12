@@ -1,18 +1,20 @@
 """/api/jobs/{id}/verify and /verification: check a scanned Data Matrix against the stamp reserved for a recipient (named
-recipient, or looked up across the job) and record which envelopes have been verified. Also serves the scan page (/scan)
-and the zxing-wasm files it needs (/vendor, put there by the Dockerfile)."""
+recipient, or looked up across the job) and record which envelopes have been verified. Also serves the zxing-wasm files the
+scanner needs (/vendor, put there by the Dockerfile); /scan now leads to the jobs page."""
 import base64
 import binascii
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse, RedirectResponse
 
-from core.jobs import VERIFIABLE, Jobs
+from core.approval import approve_recipients
+from core.jobs import VERIFIABLE, JobError, Jobs
 from core.ledger import Ledger
+from core.people import People
 
 
-def make_router(jobs: Jobs, ledger: Ledger) -> APIRouter:
+def make_router(jobs: Jobs, ledger: Ledger, people: People) -> APIRouter:
     router = APIRouter()
     static = Path(__file__).resolve().parent.parent / "static"
 
@@ -41,12 +43,14 @@ def make_router(jobs: Jobs, ledger: Ledger) -> APIRouter:
 
     @router.post("/api/jobs/{job_id}/verify")
     def verify(job_id: int, body: dict):
-        """body: {payload_b64 | text, seq?}. With seq the scan must be the stamp reserved for that recipient; without, the
+        """body: {payload_b64 | text, seq?, approve?}. With seq the scan must be the stamp reserved for that recipient; without, the
         recipient is found from the payload. -> {result: match | mismatch | unknown, seq?, name?, reason?, first_scan?, verification}.
         match: the stamp is the recipient's and the envelope exists (printed or approved), and it is recorded as verified.
         mismatch: a known stamp, but not that recipient's (wrong envelope, a stamp from elsewhere, or a recipient that has no
         printed envelope). unknown: the payload is not a stamp of this job (looked up across the job) or of the ledger at all
-        (named recipient). Only stamps whose Data Matrix was stored at upload can be checked."""
+        (named recipient). Only stamps whose Data Matrix was stored at upload can be checked.
+        With approve: true a match also approves a printed recipient (its stamp is spent); `approved` says whether the stamp is
+        now spent, `approve_error` why it could not be."""
         raw, text = payload_of(body)
         try:
             job = jobs.get(job_id)
@@ -72,6 +76,7 @@ def make_router(jobs: Jobs, ledger: Ledger) -> APIRouter:
             if r:
                 d.update(seq=r["seq"], name=name_of(r))
             d["verification"] = jobs.verification(job_id)
+            d["job_status"] = jobs.get(job_id)["status"]
             return d
 
         if target is not None:
@@ -91,7 +96,14 @@ def make_router(jobs: Jobs, ledger: Ledger) -> APIRouter:
         if hit["status"] not in VERIFIABLE:
             return out("mismatch", hit, reason=f"This recipient is {hit['status']}: no printed envelope should carry this stamp")
         first = jobs.mark_verified(job_id, hit["seq"])
-        return out("match", hit, first_scan=first)
+        extra = {"approved": hit["status"] == "approved"}
+        if body.get("approve") and hit["status"] == "printed":
+            try:
+                approve_recipients(jobs, ledger, people, job_id, jobs.to_approve(job_id, seqs=[hit["seq"]]))
+                extra["approved"] = True
+            except JobError as e:
+                extra["approve_error"] = str(e)
+        return out("match", hit, first_scan=first, **extra)
 
     @router.get("/api/jobs/{job_id}/verification")
     def verification(job_id: int):
@@ -101,8 +113,8 @@ def make_router(jobs: Jobs, ledger: Ledger) -> APIRouter:
             raise HTTPException(404, "No such job")
 
     @router.get("/scan")
-    def scan_page():
-        return FileResponse(static / "scan.html")
+    def scan_page(request: Request):
+        return RedirectResponse("jobs" + ("?" + request.url.query if request.url.query else ""))
 
     @router.get("/vendor/{name}")
     def vendor(name: str):
