@@ -14,6 +14,7 @@ from core.people import People, resolve as merge_resolve
 from core.store import JsonList, safe_name
 from core.stampcrop import read_stamps
 from core.testpattern import c6_test_pdf
+import tasks
 from routers import job_print as job_print_router, job_scan as job_scan_router, job_ui as job_ui_router, jobs as jobs_router
 
 CONFIG = Path(os.environ.get("CONFIG_DIR", "/config"))
@@ -45,6 +46,8 @@ def _job_print_config(job, body):
 app.include_router(job_print_router.make_router(JOBS, LEDGER, PEOPLE, _job_print_config))
 app.include_router(job_scan_router.make_router(JOBS, LEDGER, PEOPLE))
 app.include_router(job_ui_router.make_router(PEOPLE))
+tasks.load(app, {"jobs": JOBS, "ledger": LEDGER, "people": PEOPLE, "profiles": PROFILES, "printers": PRINTERS,
+                 "templates": TEMPLATES, "data": DATA})
 
 
 
@@ -133,6 +136,12 @@ def _clean(layout, omit):
 # ---- pages, template, addresses ----------------------------------------------------------
 @app.get("/")
 def index():
+    return FileResponse(Path(__file__).parent / "static" / "app.html")
+
+
+@app.get("/classic")
+def classic():
+    """The first single-purpose page, kept until the tasks cover everything it did."""
     return FileResponse(Path(__file__).parent / "static" / "index.html")
 
 
