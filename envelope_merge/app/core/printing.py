@@ -29,10 +29,16 @@ def send_pdf(uri, pdf, name, settings):
             break
         ids.append(job["job_id"])
     return {"ok": bool(job and job["ok"]), "jobs": ids, "format": f"{fmt} @ {dpi} dpi" if fmt != "pdf" else "pdf",
-            "status": job and job.get("status"), "message": job and job.get("message")}
+            "status": job and job.get("status"), "message": job and job.get("message"),
+            "job_id": (job or {}).get("job_id"), "unsupported": (job or {}).get("unsupported", [])}
+
+
+def job_pdf(cfg, rows_lines, stamps):
+    """cfg: {template, rotate, safe, ...}; rows_lines/stamps: one entry per envelope, in print order. -> PDF bytes."""
+    return render.render_pdf(cfg["template"], rows_lines, stamps, cfg["rotate"], cfg["safe"])
 
 
 def print_recipients(cfg, rows_lines, stamps, name):
-    """cfg: {template, uri, rotate, safe, settings}; rows_lines/stamps: one entry per envelope, in print order."""
-    pdf = render.render_pdf(cfg["template"], rows_lines, stamps, cfg["rotate"], cfg["safe"])
+    """As job_pdf, then send it to cfg['uri'] (with cfg['settings'])."""
+    pdf = job_pdf(cfg, rows_lines, stamps)
     return {**send_pdf(cfg["uri"], pdf, name, cfg["settings"]), "pages": len(rows_lines)}
