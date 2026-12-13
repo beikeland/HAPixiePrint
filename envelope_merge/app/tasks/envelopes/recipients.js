@@ -3,7 +3,7 @@
 // merge of changed addresses), people picked from memory, editable lines, preview.
 (() => {
   const S = E.S;
-  const mkRow = r => ({ lines: r.lines, country: r.country || "", source: r.source || "", base: r.base || [...r.lines], review: r.review || [], weight: "", skip: false, hist: r.hist || null, pid: r.pid || null });
+  const mkRow = r => ({ lines: r.lines, country: r.country || "", source: r.source || "", base: r.base || [...r.lines], review: Array.isArray(r.review) ? r.review : (r.review ? String(r.review).split("; ") : []), weight: "", skip: false, hist: r.hist || null, pid: r.pid || null });
   const mail = () => S.rows.filter(r => !r.skip);
   const payload = () => mail().map(r => ({ lines: r.lines.filter(l => l.trim()), country: r.country, weight: +r.weight || E.defaultWeight(), source: r.source, base: r.base }));
   E.mkRow = mkRow; E.mail = mail; E.payload = payload;
