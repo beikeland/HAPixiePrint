@@ -54,7 +54,7 @@ const App = {
     api("api/status").then(s => { if (s.parser !== "ready") $("#status").textContent = "Address parser: " + s.parser; }).catch(() => {});
     try {
       App.state.tasks = await api("api/tasks");
-      for (const t of App.state.tasks) { if (t.css) document.head.append(h("link", { rel: "stylesheet", href: t.css })); await loadScript(t.ui); }
+      for (const t of App.state.tasks) { if (t.css) document.head.append(h("link", { rel: "stylesheet", href: t.css })); for (const src of t.scripts) await loadScript(src); }
     } catch (e) { say(e.message); return; }
     $("#taskSel").replaceChildren(...App.state.tasks.map(t => h("option", { value: t.id }, t.name)));
     $("#taskSel").onchange = e => App.showTask(e.target.value);
