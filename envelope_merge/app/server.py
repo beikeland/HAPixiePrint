@@ -1,16 +1,15 @@
 """Envelope Merge: web UI + API (runs behind Home Assistant ingress, relative URLs only)."""
-import json, os, subprocess, tempfile, threading, uuid
+import json, os, subprocess, tempfile, threading
 from pathlib import Path
 
-import fitz
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 
-from core import ipp, pwg, render
+from core import ipp, printing, render
 from core.addresses import COUNTRIES_FR, clean_csv_text
 from core.jobs import Jobs
-from core.ledger import Ledger, member_key
-from core.people import People, resolve as merge_resolve
+from core.ledger import Ledger
+from core.people import People
 from core.store import JsonList, safe_name
 from core.stampcrop import read_stamps
 from core.testpattern import c6_test_pdf
@@ -34,11 +33,11 @@ S = {"raw": "", "rows": [], "parser": "missing"}
 app.include_router(jobs_router.make_router(JOBS, LEDGER, lambda: S["rows"]))
 
 
-def _job_print_config(job, body):
+def _job_print_config(job, body, need_printer=True):
     """Where and how to print a job: the request's choices, else the job's profile, else the first template."""
     prof = PROFILES.get(body.get("profile") or job.get("profile_id") or "") or {}
     return {"template": _tpath(body.get("template") or prof.get("template")),
-            "uri": _printer_uri({"printer": body.get("printer") or prof.get("printer"), "uri": body.get("uri")}),
+            "uri": _printer_uri({"printer": body.get("printer") or prof.get("printer"), "uri": body.get("uri")}) if need_printer else None,
             "rotate": int(body.get("rotate", prof.get("rotate", 90))), "safe": float(body.get("safe", prof.get("safe", 0)) or 0),
             "settings": {**prof.get("settings", {}), **(body.get("settings") or {})}}
 
@@ -137,12 +136,6 @@ def _clean(layout, omit):
 @app.get("/")
 def index():
     return FileResponse(Path(__file__).parent / "static" / "app.html")
-
-
-@app.get("/classic")
-def classic():
-    """The first single-purpose page, kept until the tasks cover everything it did."""
-    return FileResponse(Path(__file__).parent / "static" / "index.html")
 
 
 @app.get("/api/status")
@@ -260,12 +253,6 @@ def reclean(layout: str = Form("builtin"), omit: str = Form("")):
 
 
 # ---- people store -----------------------------------------------------------------------
-def _remember(rows):
-    for r in rows:
-        if r.get("lines") and r.get("source") is not None:
-            PEOPLE.remember(r["lines"][0], r.get("country", ""), r.get("source", ""), r.get("base"), r["lines"])
-
-
 @app.post("/api/people/match")
 def people_match(body: dict):
     return [PEOPLE.match((r["lines"] or [""])[0], r.get("country", ""), r.get("source", ""), r["lines"]) for r in body["rows"]]
@@ -363,19 +350,6 @@ def plan(body: dict):
     return {"plan": _plan(rows, bool(body.get("auto")))}
 
 
-def _split(body, reuse=False):
-    """-> (rows to print, their stamp dicts, assignments for commit, held-back rows)."""
-    rows = body["rows"]
-    pl = _plan(rows, bool(body.get("auto")), reuse)
-    use, stamps, assign, held = [], [], [], []
-    for r, p in zip(rows, pl):
-        if p is None:
-            held.append({"name": r["lines"][0] if r.get("lines") else "", "country": r.get("country", ""), "weight": r.get("weight") or 20}); continue
-        use.append(r); stamps.append(LEDGER.get(p["sd"]))
-        assign.append((p["sd"], member_key(r["lines"], r.get("country", ""))))
-    return use, stamps, assign, held
-
-
 @app.post("/api/preview")
 def preview(body: dict):
     tpl = _tpath(body.get("template"))
@@ -396,92 +370,21 @@ def preview(body: dict):
         raise HTTPException(400, str(e))
 
 
-@app.post("/api/generate")
-def generate(body: dict):
-    tpl = _tpath(body.get("template"))
-    if not body.get("rows"):
-        raise HTTPException(400, "No addresses")
-    use, stamps, assign, held = _split(body)
-    if not use:
-        raise HTTPException(400, "No address has a stamp available: " + ", ".join(f"{h['name']} ({h['country']})" for h in held))
-    try:
-        pdf = render.render_pdf(tpl, [r["lines"] for r in use], stamps,
-                                int(body.get("rotate", 90)), float(body.get("safe", 0) or 0))
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    if body.get("mark_used", True):
-        LEDGER.commit(assign)
-        _remember(use)
-    token = uuid.uuid4().hex[:12]
-    (OUT / f"{token}.pdf").write_bytes(pdf)
-    return {"url": f"api/download/{token}.pdf", "pages": len(use), "held": held,
-            "log": [{"name": r["lines"][0], "country": r.get("country", ""), "sd": s["sd"], "art": s["art_id"], "batch": s["batch_id"], "weight": s["weight"],
-                     "need": r.get("weight") or 20} for r, s in zip(use, stamps)],
-            **_ledger_view()}
-
-
-@app.get("/api/download/{token}.pdf")
-def download(token: str):
-    p = OUT / f"{token}.pdf"
-    if not p.exists() or not token.isalnum():
-        raise HTTPException(404)
-    return FileResponse(p, media_type="application/pdf", filename="envelopes_portrait.pdf")
-
-
 # ---- IPP printing -------------------------------------------------------------------------
 
 
 @app.post("/api/printer/print")
-def printer_print(body: dict):
-    uri = _printer_uri(body)
-    s = {**body.get("settings", {}), "copies": 1}
-    if s.get("size_mm"):
-        s["size_mm"] = tuple(float(x) for x in s["size_mm"])
-    rotate, scope = int(body.get("rotate", 90)), body.get("scope")
-    held, assign, use = [], [], []
+def printer_test(body: dict):
+    """The C6 test pattern: check paper, rotation and margins before printing real envelopes. body: printer, rotate, settings."""
     try:
-        if scope == "test":
-            pdf, name = c6_test_pdf(rotate), "C6 test pattern"
-        else:
-            tpl = _tpath(body.get("template"))
-            rows = body["rows"]
-            if scope == "row":
-                body = {**body, "rows": [rows[int(body["index"])]]}
-            use, stamps, assign, held = _split(body, reuse=(scope == "row"))
-            if not use:
-                raise HTTPException(400, "No stamp available for that address")
-            pdf = render.render_pdf(tpl, [r["lines"] for r in use], stamps, rotate, float(body.get("safe", 0) or 0))
-            name = f"Envelope {use[0]['lines'][0]}" if len(use) == 1 else f"{len(use)} envelopes"
-        q = ipp.query(uri)
-        fmt = s.get("format") or "auto"
-        if fmt == "auto":
-            fmt = ("pdf" if "application/pdf" in q["formats"] else "pwg" if "image/pwg-raster" in q["formats"]
-                   else "jpeg" if "image/jpeg" in q["formats"] else None)
-        if fmt is None:
-            raise ipp.IppError("The printer accepts only: " + ", ".join(q["formats"]))
-        dpi = int(s.get("dpi") or q["dpi"])
-        if fmt == "pdf":
-            parts = [(pdf, "application/pdf")]
-        elif fmt == "pwg":
-            parts = [(pwg.pwg_raster(pdf, dpi, s.get("type") or "", s.get("media") or "")[0], "image/pwg-raster")]
-        else:
-            parts = [(j, "image/jpeg") for j in pwg.jpeg_pages(pdf, dpi)]
-        jobs = []
-        for i, (data, mime) in enumerate(parts, 1):
-            job = ipp.print_job(uri, data, name if len(parts) == 1 else f"{name} {i}/{len(parts)}", s, mime)
-            if not job["ok"]:
-                break
-            jobs.append(job["job_id"])
+        r = printing.send_pdf(_printer_uri(body), c6_test_pdf(int(body.get("rotate", 90))), "C6 test pattern", body.get("settings", {}))
     except ipp.IppError as e:
         raise HTTPException(502, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
-    if not job["ok"]:
-        raise HTTPException(502, f"Printer refused the job: {job['status']} {job['message']}")
-    LEDGER.commit(assign)                                    # stamps are spent only once the printer accepted the job
-    _remember(use)
-    return {**job, "jobs": jobs, "format": f"{fmt} @ {dpi} dpi" if fmt != "pdf" else "pdf", "held": held,
-            "pages": len(fitz.open(stream=pdf, filetype="pdf")), **_ledger_view()}
+    if not r["ok"]:
+        raise HTTPException(502, f"Printer refused the job: {r['status']} {r['message']}")
+    return r
 
 
 @app.get("/api/printer/job/{job_id}")

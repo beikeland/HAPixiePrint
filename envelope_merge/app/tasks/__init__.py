@@ -1,6 +1,7 @@
-"""Print tasks. A task is a folder in here: __init__.py with TASK = {"id", "name", "order"} (and, if it has an API of its own,
-make_router(ctx) -> APIRouter), plus ui.js, the panel the shell mounts (and optionally ui.css). The shell lists the tasks from
-/api/tasks and loads every ui.js, so a new task touches nothing outside its own folder.
+"""Print tasks. A task is a folder in here: __init__.py with TASK = {"id", "name", "order", "scripts"} (and, if it has an API of
+its own, make_router(ctx) -> APIRouter), plus the scripts it lists (default ["ui.js"]; the shell loads them in that order and
+the last one registers the task) and optionally ui.css. The shell lists the tasks from /api/tasks, so a new task touches
+nothing outside its own folder.
 
 ctx is what the server shares with tasks: jobs, ledger, people, profiles, printers, templates (a Path), data (a Path)."""
 import importlib
@@ -11,7 +12,10 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
 HERE = Path(__file__).resolve().parent
-FILES = {"ui.js": "text/javascript", "ui.css": "text/css"}
+
+
+def scripts_of(task):
+    return task.get("scripts", ["ui.js"])
 
 
 def discover():
@@ -32,15 +36,16 @@ def load(app, ctx):
 
     @router.get("/api/tasks")
     def tasks():
-        return [{"id": t["id"], "name": t["name"], "ui": f"tasks/{t['id']}/ui.js",
+        return [{"id": t["id"], "name": t["name"], "scripts": [f"tasks/{t['id']}/{n}" for n in scripts_of(t)],
                  "css": f"tasks/{t['id']}/ui.css" if (folders[t["id"]] / "ui.css").is_file() else None} for t, _ in found]
 
     @router.get("/tasks/{task_id}/{name}")
     def asset(task_id: str, name: str):
-        path = folders[task_id] / name if task_id in folders and name in FILES else None
+        task = next((t for t, _ in found if t["id"] == task_id), None)
+        path = folders[task_id] / name if task and (name in scripts_of(task) or name == "ui.css") else None
         if not path or not path.is_file():
             raise HTTPException(404)
-        return FileResponse(path, media_type=FILES[name])
+        return FileResponse(path, media_type="text/css" if name.endswith(".css") else "text/javascript")
 
     app.include_router(router)
     for _, mod in found:
