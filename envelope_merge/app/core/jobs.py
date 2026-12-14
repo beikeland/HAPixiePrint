@@ -158,6 +158,17 @@ class Jobs:
             c.execute("UPDATE jobs SET status='ready', updated=? WHERE id=?", (time.time(), job_id))
         return self.get(job_id)
 
+    def assign_stamps(self, job_id, assignments):
+        """Give stamps to pending recipients that have none, on a job that is ready or awaiting approval. assignments: {seq: sd}."""
+        with self._c() as c:
+            cur = self._require(c, job_id)["status"]
+            if cur not in ("ready", "awaiting_approval"):
+                raise JobError(f"Stamps can only be added to a job that is ready or awaiting approval (this one is {cur})")
+            c.executemany("UPDATE job_recipients SET stamp_sd=? WHERE job_id=? AND seq=? AND status='pending' AND stamp_sd IS NULL",
+                          [(sd, job_id, seq) for seq, sd in assignments.items()])
+            c.execute("UPDATE jobs SET updated=? WHERE id=?", (time.time(), job_id))
+        return self.get(job_id)
+
     # -- print and approve ------------------------------------------------------------------
     @staticmethod
     def _bounds(rng):
@@ -174,7 +185,8 @@ class Jobs:
     def begin_print(self, job_id, seqs=None, rng=None):
         """Pick the recipients to print and put the job in 'printing' (only one print at a time per job).
         seqs: exact recipients (each must be printable); range: [first, last] recipient numbers, silently passing over
-        skipped and approved ones; neither: every recipient not yet printed. -> {'seqs': [...], 'stamps': {seq: sd}}."""
+        skipped and approved ones; neither: every pending recipient that has a stamp (the others stay pending).
+        -> {'seqs': [...], 'stamps': {seq: sd}}."""
         bounds = self._bounds(rng)
         with self._c() as c:
             status = self._require(c, job_id)["status"]
@@ -183,7 +195,7 @@ class Jobs:
             recs = {r["seq"]: dict(r) for r in c.execute(
                 "SELECT seq, status, stamp_sd FROM job_recipients WHERE job_id=?", (job_id,))}
             if seqs is None and bounds is None:
-                chosen = {s for s, r in recs.items() if r["status"] == "pending"}
+                chosen = {s for s, r in recs.items() if r["status"] == "pending" and r["stamp_sd"]}      # those without a stamp stay pending
             else:
                 chosen = set()
                 for s in seqs or []:
