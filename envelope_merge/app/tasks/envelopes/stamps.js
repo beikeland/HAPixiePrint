@@ -167,14 +167,15 @@
     if (p) {
       if (!p.missing.length) box.append(h("span", { class: "ok" }, `Stamps found for all ${p.total}.`));
       else box.append(h("span", { class: "err" }, `Stamps for ${p.found} of ${p.total}. Missing: ${p.missing.slice(0, 6).join(", ")}${p.missing.length > 6 ? ` and ${p.missing.length - 6} more` : ""}. `),
-        h("span", { class: "hint" }, "The reason is shown under each country above; untick Mail for addresses you leave out."));
+        h("span", { class: "hint" }, "You can print the stamped ones now: the others stay pending in the job until stamps are added. The reason is shown under each country above."));
     }
     const prof = App.profile(), pr = App.state.printers.find(x => x.id === $("#psel").value);
     $("#printinfo").textContent = E.hasPrinter() ? `Printing with profile "${prof ? prof.name : "(unsaved)"}" on ${pr ? pr.name : "the chosen printer"}. Change it in the menu.` : "No printer chosen: open the menu (top left) to pick one, or download a PDF.";
     $("#goinfo").textContent = E.hasPrinter() ? "" : "Choose a printer in the menu to print; Download PDF works without one.";
-    const ready = !S.busy && p && !p.missing.length;
+    const ready = !S.busy && p && p.found > 0, short = p && p.missing.length;
     $("#go").disabled = !ready || !E.hasPrinter(); $("#dl").disabled = !ready;
-    $("#go").textContent = p ? `Print ${p.total} envelope${p.total === 1 ? "" : "s"}` : "Print";
+    $("#go").textContent = !p ? "Print" : short ? `Print ${p.found} of ${p.total}` : `Print ${p.total} envelope${p.total === 1 ? "" : "s"}`;
+    $("#dl").textContent = short ? `Download PDF of ${p.found}` : "Download PDF";
   }
 
   function wire() {

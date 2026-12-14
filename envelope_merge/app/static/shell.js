@@ -31,6 +31,17 @@ const App = {
   changed() { document.dispatchEvent(new Event("app:setup")); },       // profile, printer, template or print settings changed
   setQuery(params) { try { history.replaceState(null, "", "?" + new URLSearchParams({ task: App.state.task, ...params })); } catch { /* ignore */ } },
 
+  /** A small modal question: App.ask({title, text, buttons: [{label, value, primary}]}) -> the chosen value (null for Esc). */
+  ask({ title, text, buttons }) {
+    return new Promise(res => {
+      const dlg = h("dialog"), done = v => { dlg.close(); dlg.remove(); res(v); };
+      Object.assign(dlg.style, { maxWidth: "480px", border: "1px solid var(--line)", borderRadius: "10px", background: "var(--card)", color: "var(--fg)", padding: "16px" });
+      dlg.append(h("h2", {}, title), h("p", {}, text), h("div", { class: "row" }, ...buttons.map(b => h("button", { class: b.primary ? "primary" : "", onclick: () => done(b.value) }, b.label))));
+      dlg.addEventListener("cancel", e => { e.preventDefault(); done(null); });
+      document.body.append(dlg); dlg.showModal();
+    });
+  },
+
   drawer(open) {
     $("#drawer").classList.toggle("open", open);
     $("#scrim").classList.toggle("on", open && !document.body.classList.contains("pinned"));

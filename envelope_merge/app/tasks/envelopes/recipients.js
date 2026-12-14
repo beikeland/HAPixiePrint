@@ -3,7 +3,7 @@
 // merge of changed addresses), people picked from memory, editable lines, preview.
 (() => {
   const S = E.S;
-  const mkRow = r => ({ lines: r.lines, country: r.country || "", source: r.source || "", base: r.base || [...r.lines], review: Array.isArray(r.review) ? r.review : (r.review ? String(r.review).split("; ") : []), weight: "", skip: false, hist: r.hist || null, pid: r.pid || null });
+  const mkRow = r => ({ lines: r.lines, country: r.country || "", source: r.source || "", base: r.base || [...r.lines], review: Array.isArray(r.review) ? r.review : (r.review ? String(r.review).split("; ") : []), weight: "", skip: false, hist: r.hist || null, pid: r.pid || null, batch: r.batch || null });
   const mail = () => S.rows.filter(r => !r.skip);
   const payload = () => mail().map(r => ({ lines: r.lines.filter(l => l.trim()), country: r.country, weight: +r.weight || E.defaultWeight(), source: r.source, base: r.base }));
   E.mkRow = mkRow; E.mail = mail; E.payload = payload;
@@ -28,18 +28,43 @@
     <div id="prevbox" hidden><img id="pimg" alt=""><div id="pmsg" class="hint"></div></div>
   </section>`;
 
-  async function readCsv(path, body) {
+  let csvBatch = 0, lastBatch = 0;              // every CSV reading is a batch, so Re-clean knows which rows it replaces
+
+  /** What should an uploaded CSV do to what is already there? -> "afresh" | "replace" | "append" | null (cancel). */
+  async function chooseMode() {
+    const n = S.rows.length, j = S.job;
+    if (!n && !j) return "append";
+    const text = [n ? `The list has ${n} address${n > 1 ? "es" : ""}.` : "", j ? `Job #${j.id} (${E.LABEL[j.status] || j.status}) is open.` : "",
+      "What should the uploaded CSV do?" + (j ? " Starting afresh clears the list and closes the open job; the job stays in the job list." : "")].filter(Boolean).join(" ");
+    const buttons = [];
+    if (j) buttons.push({ label: "Start afresh (new job)", value: "afresh", primary: true });
+    if (n) buttons.push({ label: "Replace the list", value: "replace", primary: !j }, { label: "Append to the list", value: "append" });
+    else buttons.push({ label: `Add them (job #${j.id} stays open)`, value: "append" });
+    buttons.push({ label: "Cancel", value: null });
+    return App.ask({ title: "New addresses", text, buttons });
+  }
+
+  async function readCsv(path, body, mode) {
     try {
       say("");
       const d = await api(path, { method: "POST", body });
       store.set("layout", $("#layout").value); S.hasCsv = true; $("#reclean").disabled = false;
-      S.names = d.names; const rows = d.rows.map(mkRow);
-      S.rows = [...S.rows.filter(r => r.pid), ...rows];           // a new reading replaces the earlier CSV rows; remembered people stay
+      S.names = d.names;
+      const batch = mode === "reclean" ? lastBatch : ++csvBatch; lastBatch = batch;
+      const rows = d.rows.map(r => mkRow({ ...r, batch }));
+      if (mode === "afresh") { E.newJob(); S.rows = []; }
+      else if (mode === "replace") S.rows = [];
+      else if (mode === "reclean") S.rows = S.rows.filter(r => r.batch !== batch);       // only the last reading's rows
+      S.rows.push(...rows);
       renderRows(); await matchPeople(rows); E.replan();
     } catch (e) { say(e.message); }
   }
-  const loadAddresses = file => readCsv("api/addresses", form({ file, layout: $("#layout").value, omit: $("#omit").value }));
-  const reclean = () => readCsv("api/reclean", form({ layout: $("#layout").value, omit: $("#omit").value }));
+  const loadAddresses = (file, mode) => readCsv("api/addresses", form({ file, layout: $("#layout").value, omit: $("#omit").value }), mode);
+  async function reclean() {
+    const yes = await App.ask({ title: "Re-clean", text: "Read the last CSV again with the layout and country settings above. Its addresses are replaced, so edits you made to them are lost. Addresses from earlier CSVs and people added from memory stay.",
+      buttons: [{ label: "Re-clean", value: true, primary: true }, { label: "Cancel", value: null }] });
+    if (yes) readCsv("api/reclean", form({ layout: $("#layout").value, omit: $("#omit").value }), "reclean");
+  }
 
   const resolveHunks = hs => hs.flatMap(x => x.kind === "mine" || (x.kind === "conflict" && x.choice === "mine") ? x.mine : x.theirs);
   async function matchPeople(rows) {
@@ -135,7 +160,11 @@
   }
 
   function wire() {
-    $("#fAddr").onchange = e => e.target.files[0] && loadAddresses(e.target.files[0]).then(() => { e.target.value = ""; });
+    $("#fAddr").onchange = async e => {
+      const file = e.target.files[0]; if (!file) return;
+      const mode = await chooseMode(); e.target.value = "";
+      if (mode) await loadAddresses(file, mode);
+    };
     $("#reclean").onclick = reclean; $("#reclean").disabled = !S.hasCsv;
     $("#memBtn").onclick = openMemory; $("#memq").oninput = renderMemory; $("#memAdd").onclick = addFromMemory;
     const saved = store.get("layout"); if (saved) $("#layout").value = saved;
