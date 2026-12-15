@@ -44,7 +44,7 @@
     await refreshJobs(); renderJob(); return true;
   }
   async function openJob(id, tab = "print") { if (await loadJob(id)) E.tab(tab); }
-  function newJob() { S.job = null; $("#jobsel").value = ""; renderJob(); E.renderTabs(); E.tab("prepare"); }
+  function newJob() { S.job = null; $("#jobsel").value = ""; renderJob(); E.renderTabs(); E.renderStamps(); E.tab("prepare"); }
   async function release(id) {
     if (!confirm(`Cancel job #${id} and release its stamps?`)) return;
     try { await post(`api/jobs/${id}/cancel`); if (S.job && S.job.id === id) { S.job = null; } await E.refreshLedger(); await refreshJobs(); renderJob(); E.renderTabs(); E.tab("prepare"); say(`Job #${id} cancelled: its stamps are free again.`, "ok"); }
@@ -152,6 +152,6 @@
     $("#selall").onchange = e => { S.sel = e.target.checked ? new Set(S.job.recipients.filter(E.OPEN).map(r => r.seq)) : new Set(); renderJob(); };
     $("#toScan").onclick = () => E.tab("scan");
   }
-  Object.assign(E, { refreshJobs, loadJob, openJob, newJob, release, createAndRun, renderJob });
+  Object.assign(E, { refreshJobs, loadJob, openJob, newJob, release, restamp, createAndRun, renderJob });
   E.parts.push({ tab: "print", html, wire });
 })();

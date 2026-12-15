@@ -107,26 +107,37 @@
     if (free.length) return `the free stamps of ${scope} cover at most ${Math.max(...free.map(s => s.weight))} g, this needs ${need} g`;
     return `${scope} have no unused stamps left`;
   }
+  /** One country's box: how many addresses need a stamp, the designs paired with it (drop one to pair), and why any is short. */
+  function countryBox(code, count, have, noun, why) {
+    const paired = pairedFor(code);
+    const el = h("div", { class: "box" + (have === count ? " full" : (paired.length || $("#auto").checked) ? " short" : ""),
+      ondragover: e => { if (code) { e.preventDefault(); el.classList.add("over"); } }, ondragleave: () => el.classList.remove("over"),
+      ondrop: e => { e.preventDefault(); const [bid, aid] = e.dataTransfer.getData("text/plain").split(":").map(Number); if (bid) pair(code, bid, aid, true); },
+      onclick: () => { if (S.selDesign && code) pair(code, S.selDesign.batch, S.selDesign.art, true); } },
+      h("b", {}, code || "(no country)"), h("div", { class: "nm" }, `${S.names[code] || ""} ${count} ${noun}`));
+    const minis = h("div", { class: "minis" });
+    for (const { b, d } of paired) minis.append(h("span", { title: b.label }, h("img", { src: `api/stamp/art/${b.id}/${d.art}.png` }), h("small", { class: "bt" }, `B${b.id}`),
+      h("button", { title: "Unassign", onclick: ev => { ev.stopPropagation(); pair(code, b.id, d.art, false); } }, "x")));
+    el.append(minis);
+    if (have < count) el.append(h("div", { class: "need" }, `needs ${count - have} more stamp${count - have > 1 ? "s" : ""}`), why ? h("div", { class: "hint" }, "Why: " + why()) : "");
+    else el.append(h("div", { class: "hint" }, `${have} of ${count} stamped`));
+    return el;
+  }
   function renderCountries() {
     const box = $("#countries"); box.replaceChildren();
     const need = {}, got = {};
     E.mail().forEach(r => { const c = r.country || ""; need[c] = (need[c] || 0) + 1; if (S.planOf.get(r)) got[c] = (got[c] || 0) + 1; });
     for (const [code, count] of Object.entries(need).sort()) {
-      const have = got[code] || 0, paired = pairedFor(code);
-      const el = h("div", { class: "box" + (have === count ? " full" : (paired.length || $("#auto").checked) ? " short" : ""),
-        ondragover: e => { if (code) { e.preventDefault(); el.classList.add("over"); } }, ondragleave: () => el.classList.remove("over"),
-        ondrop: e => { e.preventDefault(); const [bid, aid] = e.dataTransfer.getData("text/plain").split(":").map(Number); if (bid) pair(code, bid, aid, true); },
-        onclick: () => { if (S.selDesign && code) pair(code, S.selDesign.batch, S.selDesign.art, true); } },
-        h("b", {}, code || "(no country)"), h("div", { class: "nm" }, `${S.names[code] || ""} ${count} address${count > 1 ? "es" : ""}`));
-      const minis = h("div", { class: "minis" });
-      for (const { b, d } of paired) minis.append(h("span", { title: b.label }, h("img", { src: `api/stamp/art/${b.id}/${d.art}.png` }), h("small", { class: "bt" }, `B${b.id}`),
-        h("button", { title: "Unassign", onclick: ev => { ev.stopPropagation(); pair(code, b.id, d.art, false); } }, "x")));
-      el.append(minis);
-      if (have < count) {
-        const missing = E.mail().filter(r => (r.country || "") === code && !S.planOf.get(r)), w = Math.max(...missing.map(r => +r.weight || E.defaultWeight()));
-        el.append(h("div", { class: "need" }, `needs ${count - have} more stamp${count - have > 1 ? "s" : ""}`), S.plan ? h("div", { class: "hint" }, "Why: " + whyShort(code, w)) : "");
-      } else el.append(h("div", { class: "hint" }, `${have} of ${count} stamped`));
-      box.append(el);
+      const missing = E.mail().filter(r => (r.country || "") === code && !S.planOf.get(r));
+      box.append(countryBox(code, count, got[code] || 0, `address${count > 1 ? "es" : ""}`, S.plan && missing.length ? () => whyShort(code, Math.max(...missing.map(r => +r.weight || E.defaultWeight()))) : null));
+    }
+    // recipients of the open job that still wait for a stamp (after a partial print): pair designs with their countries here too
+    const j = S.job, waiting = j && ["ready", "awaiting_approval"].includes(j.status) ? j.recipients.filter(r => r.status === "pending" && !r.stamp_sd) : [];
+    if (waiting.length) {
+      const by = {}; waiting.forEach(r => { (by[r.country || ""] = by[r.country || ""] || []).push(r); });
+      box.append(h("div", { class: "batch" },
+        h("div", { class: "bhead" }, h("b", {}, `Job #${j.id}: ${waiting.length} recipient${waiting.length > 1 ? "s" : ""} waiting for a stamp`), h("button", { onclick: () => E.restamp() }, "Reserve stamps for them")),
+        h("div", { class: "boxes" }, ...Object.entries(by).sort().map(([code, rs]) => countryBox(code, rs.length, 0, "waiting", () => whyShort(code, Math.max(...rs.map(r => r.weight_g))))))));
     }
   }
   async function pair(country, batch, art, on) {
@@ -175,7 +186,7 @@
     const ready = !S.busy && p && p.found > 0, short = p && p.missing.length;
     $("#go").disabled = !ready || !E.hasPrinter(); $("#dl").disabled = !ready;
     $("#go").textContent = !p ? "Print" : short ? `Print ${p.found} of ${p.total}` : `Print ${p.total} envelope${p.total === 1 ? "" : "s"}`;
-    $("#dl").textContent = short ? `Download PDF of ${p.found}` : "Download PDF";
+    $("#dl").textContent = short ? `Download PDF ${p.found} of ${p.total}` : "Download PDF";
   }
 
   function wire() {
