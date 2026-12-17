@@ -28,6 +28,9 @@
     <div class="hint">Printing (or downloading the PDF) reserves the stamps. They are spent when an envelope is scanned, or approved by hand.</div>
   </section>`;
 
+  // recipients of the open job that wait for a stamp (after a partial print), and the plan for them: stamp or null, by recipient number
+  const waitingOf = j => j && ["ready", "awaiting_approval"].includes(j.status) ? j.recipients.filter(r => r.status === "pending" && !r.stamp_sd) : [];
+  let waitPlan = null, waitSig = "";
   const isFree = s => s.status === "available" && !s.reserved_job_id;
   const isHeld = s => s.status === "available" && s.reserved_job_id;
   const inDesign = (b, a) => S.ledger.stamps.filter(s => s.batch_id === b && s.art_id === a);
@@ -53,6 +56,8 @@
     $("#ledger").textContent = `${free.length} stamps free` + (free.length ? ` (${byWeight(free)})` : "") + (held.length ? `, ${held.length} held by unfinished jobs` : "");
     const ex = S.ledger.expiring; $("#expwarn").className = "hint" + (ex.length ? " need" : "");
     $("#expwarn").textContent = ex.length ? `${ex.length} unused stamp(s) expire by ${ex[ex.length - 1].validity}` : "";
+    const sig = (S.job ? S.job.id : "") + "|" + waitingOf(S.job).map(r => r.seq).join(",");
+    if (sig !== waitSig) { waitSig = sig; waitPlan = null; replan(); }
     renderHeld(); renderDesigns(); renderCountries(); renderLedgerTable();
   }
 
@@ -96,19 +101,19 @@
   }
 
   /** Why an address of this country (needing `need` g) got no stamp. */
-  function whyShort(code, need) {
+  function whyShort(code, need, others = "other addresses") {
     const auto = $("#auto").checked, paired = pairedFor(code), scope = auto ? "any design" : "the paired design(s)";
     if (!auto && !paired.length) return "no design is paired with this country: drop one here, or tick \"any suitable stamp\"";
     const avail = S.ledger.stamps.filter(s => s.status === "available" && (auto || paired.some(({ b, d }) => s.batch_id === b.id && s.art_id === d.art)));
     const free = avail.filter(isFree), fit = free.filter(s => s.weight >= need);
-    if (fit.length) return `${fit.length} free stamp${fit.length > 1 ? "s" : ""} of ${scope}, taken by other addresses`;
+    if (fit.length) return `${fit.length} free stamp${fit.length > 1 ? "s" : ""} of ${scope}, taken by ${others}`;
     const heldFit = avail.filter(s => s.reserved_job_id && s.weight >= need);
     if (heldFit.length) { const ids = [...new Set(heldFit.map(s => "#" + s.reserved_job_id))]; return `the stamps of ${scope} are held by unfinished job${ids.length > 1 ? "s" : ""} ${ids.join(", ")} (see "Held by unfinished jobs")`; }
     if (free.length) return `the free stamps of ${scope} cover at most ${Math.max(...free.map(s => s.weight))} g, this needs ${need} g`;
     return `${scope} have no unused stamps left`;
   }
   /** One country's box: how many addresses need a stamp, the designs paired with it (drop one to pair), and why any is short. */
-  function countryBox(code, count, have, noun, why) {
+  function countryBox(code, count, have, noun, why, done = "stamped") {
     const paired = pairedFor(code);
     const el = h("div", { class: "box" + (have === count ? " full" : (paired.length || $("#auto").checked) ? " short" : ""),
       ondragover: e => { if (code) { e.preventDefault(); el.classList.add("over"); } }, ondragleave: () => el.classList.remove("over"),
@@ -119,8 +124,8 @@
     for (const { b, d } of paired) minis.append(h("span", { title: b.label }, h("img", { src: `api/stamp/art/${b.id}/${d.art}.png` }), h("small", { class: "bt" }, `B${b.id}`),
       h("button", { title: "Unassign", onclick: ev => { ev.stopPropagation(); pair(code, b.id, d.art, false); } }, "x")));
     el.append(minis);
-    if (have < count) el.append(h("div", { class: "need" }, `needs ${count - have} more stamp${count - have > 1 ? "s" : ""}`), why ? h("div", { class: "hint" }, "Why: " + why()) : "");
-    else el.append(h("div", { class: "hint" }, `${have} of ${count} stamped`));
+    if (have < count) el.append(have ? h("div", { class: "hint" }, `${have} of ${count} ${done}`) : "", h("div", { class: "need" }, `needs ${count - have} more stamp${count - have > 1 ? "s" : ""}`), why ? h("div", { class: "hint" }, "Why: " + why()) : "");
+    else el.append(h("div", { class: "hint" }, `${have} of ${count} ${done}`));
     return el;
   }
   function renderCountries() {
@@ -131,13 +136,17 @@
       const missing = E.mail().filter(r => (r.country || "") === code && !S.planOf.get(r));
       box.append(countryBox(code, count, got[code] || 0, `address${count > 1 ? "es" : ""}`, S.plan && missing.length ? () => whyShort(code, Math.max(...missing.map(r => +r.weight || E.defaultWeight()))) : null));
     }
-    // recipients of the open job that still wait for a stamp (after a partial print): pair designs with their countries here too
-    const j = S.job, waiting = j && ["ready", "awaiting_approval"].includes(j.status) ? j.recipients.filter(r => r.status === "pending" && !r.stamp_sd) : [];
+    // recipients of the open job that still wait for a stamp (after a partial print): pair designs with their countries here too.
+    // They are planned on their own, so the free stamps count for them as well as for the new addresses above.
+    const j = S.job, waiting = waitingOf(j);
     if (waiting.length) {
       const by = {}; waiting.forEach(r => { (by[r.country || ""] = by[r.country || ""] || []).push(r); });
+      const stamped = r => !!(waitPlan && waitPlan.get(r.seq)), n = waiting.filter(stamped).length;
       box.append(h("div", { class: "batch" },
-        h("div", { class: "bhead" }, h("b", {}, `Job #${j.id}: ${waiting.length} recipient${waiting.length > 1 ? "s" : ""} waiting for a stamp`), h("button", { onclick: () => E.restamp() }, "Reserve stamps for them")),
-        h("div", { class: "boxes" }, ...Object.entries(by).sort().map(([code, rs]) => countryBox(code, rs.length, 0, "waiting", () => whyShort(code, Math.max(...rs.map(r => r.weight_g))))))));
+        h("div", { class: "bhead" }, h("b", {}, `Job #${j.id}: ${waiting.length} recipient${waiting.length > 1 ? "s" : ""} waiting for a stamp`),
+          h("button", { onclick: () => E.restamp() }, "Reserve stamps for them" + (waitPlan ? ` (${n} of ${waiting.length})` : ""))),
+        h("div", { class: "boxes" }, ...Object.entries(by).sort().map(([code, rs]) => countryBox(code, rs.length, rs.filter(stamped).length, "waiting",
+          waitPlan ? () => whyShort(code, Math.max(...rs.map(r => r.weight_g)), "other waiting recipients") : null, "can be stamped")))));
     }
   }
   async function pair(country, batch, art, on) {
@@ -159,16 +168,27 @@
   }
 
   let planTimer = 0;
+  async function planRows() {
+    const rows = E.payload();
+    if (!rows.length) { S.plan = null; S.planOf = new Map(); return; }
+    try {
+      const { plan } = await post("api/plan", { rows, auto: $("#auto").checked });
+      const list = E.mail(); S.planOf = new Map(list.map((r, i) => [r, plan[i]]));
+      S.plan = { found: plan.filter(Boolean).length, total: rows.length, missing: rows.filter((r, i) => !plan[i]).map(r => `${r.lines[0] || "?"} (${r.country || "?"}, ${r.weight} g)`) };
+    } catch (e) { S.plan = null; S.planOf = new Map(); say(e.message); }
+  }
+  async function planWaiting() {
+    const waiting = waitingOf(S.job);
+    if (!waiting.length) { waitPlan = null; return; }
+    try {
+      const { plan } = await post("api/plan", { rows: waiting.map(r => ({ lines: r.lines, country: r.country, weight: r.weight_g })), auto: $("#auto").checked });
+      waitPlan = new Map(waiting.map((r, i) => [r.seq, plan[i]]));
+    } catch (e) { waitPlan = null; say(e.message); }
+  }
   function replan() {
     clearTimeout(planTimer);
     planTimer = setTimeout(async () => {
-      const rows = E.payload();
-      if (!rows.length) { S.plan = null; S.planOf = new Map(); E.renderRows(); renderDesigns(); renderCountries(); renderPlan(); return; }
-      try {
-        const { plan } = await post("api/plan", { rows, auto: $("#auto").checked });
-        const list = E.mail(); S.planOf = new Map(list.map((r, i) => [r, plan[i]]));
-        S.plan = { found: plan.filter(Boolean).length, total: rows.length, missing: rows.filter((r, i) => !plan[i]).map(r => `${r.lines[0] || "?"} (${r.country || "?"}, ${r.weight} g)`) };
-      } catch (e) { S.plan = null; S.planOf = new Map(); say(e.message); }
+      await planRows(); await planWaiting();
       E.renderRows(); renderDesigns(); renderCountries(); renderPlan();
     }, 200);
   }
