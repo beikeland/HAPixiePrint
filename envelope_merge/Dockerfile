@@ -23,6 +23,14 @@ RUN ldconfig
 COPY requirements.txt /requirements.txt
 RUN pip install --no-cache-dir /wheels/*.whl -r /requirements.txt
 COPY app /app
+# zxing-wasm (the Data Matrix decoder of the scan page), fetched at build time and checked against the npm tarball hash
+RUN curl -fsSL https://registry.npmjs.org/zxing-wasm/-/zxing-wasm-3.1.6.tgz -o /tmp/zxing.tgz \
+    && echo "994ed436ebe5fa1393fa79523904cc1d9dad33c95132c6e30c8a7920effe1e6065fc53aaefbab439264f277726e3603d73530a53a52f7baec588676486cad3f6  /tmp/zxing.tgz" | sha512sum -c - \
+    && tar xzf /tmp/zxing.tgz -C /tmp package/dist/iife/reader/index.js package/dist/reader/zxing_reader.wasm \
+    && mkdir -p /app/static/vendor \
+    && cp /tmp/package/dist/iife/reader/index.js /app/static/vendor/zxing-reader.js \
+    && cp /tmp/package/dist/reader/zxing_reader.wasm /app/static/vendor/zxing_reader.wasm \
+    && rm -rf /tmp/zxing.tgz /tmp/package
 COPY run.sh /run.sh
 WORKDIR /app
 CMD ["/run.sh"]

@@ -164,6 +164,12 @@ class Ledger:
             d["dm"] = _dm_unpack(blob, info)
             return d
 
+    def find_by_payload(self, payload):
+        """The stamp whose Data Matrix payload is exactly these bytes, or None. Only stamps whose matrix is already stored are found."""
+        with self._c() as c:
+            r = c.execute("SELECT sd FROM stamps WHERE dm_bytes=?", (sqlite3.Binary(payload),)).fetchone()
+            return r[0] if r else None
+
     def expiring(self, days=60):
         limit = (date.today() + timedelta(days=days)).isoformat()
         with self._c() as c:
